@@ -1,6 +1,8 @@
 # 1. Transcribe voice messages on read, not on arrival
 
-Date: 2026-11-03. Status: accepted.
+Originally adopted on 2026-11-03. Amended for the fork at 2.7.1.
+
+> MCP history returns cached transcripts by default. A successful audio download does not tell the server whether a client could use the recording. For an explicit audio open, `view_media` returns text alone and `get_attachment` returns the original with text. Both share the same job and saved result. Use `get_attachment` with `mode: "original"` to skip conversion. Use `transcribe: true` for a requested batch. MCP skips revoked messages for new inference. See [media handling](../tools.md#media) and the [local AI budget](../costs.md). The original decision follows.
 
 ## Context
 

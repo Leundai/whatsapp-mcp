@@ -4,6 +4,7 @@ import { Archive } from "../src/store/archive"
 import {
   type AddressBook,
   contactTarget,
+  destination,
   NotAPersonError,
   PhoneUnknownError,
   removeContact,
@@ -35,6 +36,26 @@ function pairedArchive(): Archive {
   archive.learnPair(PN, LID)
   return archive
 }
+
+describe("send destination", () => {
+  test("accepts known IDs and complete formatted phones, never incidental digits", () => {
+    const archive = pairedArchive()
+    for (const id of [PN, LID, "+1 (555) 010-0000", "15550100000:3@s.whatsapp.net"])
+      expect(destination(archive, id)).toBe(LID)
+    for (const group of ["120363000000000000@g.us", "15550000000-123456@g.us"])
+      expect(destination(archive, group)).toBe(group)
+    for (const invalid of [
+      "Example 12345678",
+      "123",
+      "random@lid",
+      "1@lid,2@lid",
+      "x@example.com",
+      "+15550100000 +15550100001",
+      "status@broadcast",
+    ])
+      expect(() => destination(archive, invalid)).toThrow()
+  })
+})
 
 describe("contactTarget", () => {
   test("a LID resolves to its phone JID through the learned pair", () => {

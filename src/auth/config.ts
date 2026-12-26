@@ -17,11 +17,15 @@ export interface AuthConfig {
 }
 
 /** The configuration, or a message that says what to fix. */
-export function readAuthConfig(env: Env): AuthConfig | string {
+export function readAuthConfig(env: { AUTH_MODE?: string; SECRET?: string }): AuthConfig | string {
   const mode = AuthMode.safeParse(env.AUTH_MODE)
-  if (!mode.success) return `AUTH_MODE must be oauth, api_key or both, not "${env.AUTH_MODE}".`
-  if ((env.SECRET ?? "").length < MIN_SECRET_LENGTH) {
-    return `SECRET must have at least ${MIN_SECRET_LENGTH} characters. Generate one with \`openssl rand -hex 32\`.`
+  if (!mode.success) return "Set AUTH_MODE to oauth, api_key or both."
+  if (
+    !env.SECRET ||
+    env.SECRET.trim().length < MIN_SECRET_LENGTH ||
+    env.SECRET.trim() === "change-me-to-something-long"
+  ) {
+    return `Set SECRET to a unique, private password of at least ${MIN_SECRET_LENGTH} characters.`
   }
   return { mode: mode.data, secret: env.SECRET }
 }

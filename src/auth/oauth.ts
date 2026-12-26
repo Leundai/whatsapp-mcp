@@ -8,6 +8,7 @@ import {
   insufficientScope,
 } from "@cloudflare/workers-oauth-provider"
 
+import { downloadAttachment } from "../mcp/attachments"
 import { serveMcp } from "../mcp/handler"
 import { type AuthConfig, allowsApiKey } from "./config"
 import { sameSecret } from "./secret"
@@ -16,6 +17,8 @@ export const SCOPE = "whatsapp"
 
 interface AccessProps {
   accountId: string
+  manageHooks?: boolean
+  reviewOnly?: boolean
 }
 
 export interface AccountOAuth {
@@ -62,14 +65,24 @@ function build(origin: string, accountId: string, config: AuthConfig): AccountOA
     requiredScopes: [SCOPE],
     validateToken: (env) => async (audience, token) => {
       if (allowsApiKey(config.mode) && (await sameSecret(token, config.secret))) {
-        return { props: { accountId }, audience, scope: [SCOPE] }
+        return { props: { accountId, manageHooks: true }, audience, scope: [SCOPE] }
       }
       return authorization.validateToken<AccessProps>(audience, token, env)
     },
     handler: {
       fetch(request, env, ctx) {
         if (!ctx.auth.scope.includes(SCOPE)) return insufficientScope(ctx.auth, [SCOPE])
-        return serveMcp(request, env, ctx, accountId)
+        if (ctx.props.accountId !== accountId) return new Response(null, { status: 403 })
+        if (new URL(request.url).pathname.endsWith("/mcp/attachment"))
+          return downloadAttachment(request, env, accountId, true)
+        return serveMcp(
+          request,
+          env,
+          ctx,
+          accountId,
+          ctx.props.manageHooks === true,
+          ctx.props.reviewOnly === true,
+        )
       },
     },
   })

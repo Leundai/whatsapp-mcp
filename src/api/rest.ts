@@ -14,12 +14,15 @@ import type {
   SendResult,
 } from "../account"
 import { errorText, RequestError, whatsappStatus } from "../errors"
+import { sendKey, sendLookup, lookupOf } from "../send-schema"
+import type { SendLookup } from "../store/sends"
 import type { ChatListQuery, ChatSummary, MessageQuery } from "../store/archive"
 import { isoTime } from "../webhooks/events"
 
 export interface ApiAccount {
   me(): Me
   send(request: SendRequest): Promise<SendResult>
+  sendStatus(lookup: SendLookup): Promise<object>
   editMessage(
     chatJid: string,
     messageId: string,
@@ -57,7 +60,12 @@ const SendBody = z.object({
   text: z.string().min(1).max(65_536),
   reply_to: z.string().min(1).optional(),
   mentions: z.array(z.string().min(1)).max(256).optional(),
-  idempotency_key: z.string().min(1).max(200).optional(),
+  idempotency_key: sendKey.optional(),
+  expected_latest_id: z.string().min(1).optional(),
+  // Retain the original /send field names for existing scripts.
+  idempotencyKey: sendKey.optional(),
+  replyTo: z.string().min(1).optional(),
+  expectedLatestId: z.string().min(1).optional(),
 })
 
 const EditBody = z.object({
@@ -116,8 +124,17 @@ function routesFor(segments: readonly string[]): Record<string, Route> | null {
     case "me":
       if (segments.length !== 1) return null
       return { GET: async (account) => Response.json(presentMe(account.me())) }
+    case "send":
+      return segments.length === 1 ? { POST: sendMessage } : null
     case "messages":
       if (segments.length === 1) return { POST: sendMessage }
+      if (segments.length === 2 && a === "status") {
+        // Keep keys out of URLs and access logs.
+        return {
+          POST: async (account, request) =>
+            Response.json(await account.sendStatus(lookupOf(await parseBody(request, sendLookup)))),
+        }
+      }
       if (segments.length === 4 && a && b) {
         switch (segments[3]) {
           case "read":
@@ -173,19 +190,34 @@ function presentMe(me: Me): Record<string, unknown> {
   return { jid: me.jid, lid: me.lid, phone: me.phone, name: me.name, state: me.state }
 }
 
-async function sendMessage(account: ApiAccount, request: Request): Promise<Response> {
+function oneValue(...values: (string | undefined)[]) {
+  const present = values.filter((value) => value !== undefined)
+  if (new Set(present).size > 1) {
+    throw new RequestError(
+      400,
+      "invalid_request",
+      "Conflicting values for the same send parameter.",
+    )
+  }
+  return present[0]
+}
+
+async function sendMessage(account: ApiAccount, request: Request, url: URL): Promise<Response> {
   const body = await parseBody(request, SendBody)
+  const header = sendKey.nullable().safeParse(request.headers.get("Idempotency-Key"))
+  if (!header.success)
+    throw new RequestError(400, "invalid_request", "Invalid Idempotency-Key header.")
   const sent = await account.send({
     to: body.to,
     text: body.text,
-    replyTo: body.reply_to,
+    replyTo: oneValue(body.reply_to, body.replyTo),
     mentions: body.mentions,
-    idempotencyKey: body.idempotency_key,
+    expectedLatestId: oneValue(body.expected_latest_id, body.expectedLatestId),
+    idempotencyKey: oneValue(body.idempotency_key, body.idempotencyKey, header.data ?? undefined),
   })
-  return Response.json(
-    { chat_jid: sent.chatJid, id: sent.id, deduplicated: sent.deduplicated },
-    { status: sent.deduplicated ? 200 : 201 },
-  )
+  if (url.pathname === "/send") return Response.json(sent)
+  const { chatJid, ...receipt } = sent
+  return Response.json({ chat_jid: chatJid, ...receipt }, { status: sent.deduplicated ? 200 : 201 })
 }
 
 async function getMessage(
@@ -282,6 +314,8 @@ async function downloadMedia(account: ApiAccount, chat: string, id: string): Pro
   const headers = new Headers({
     "content-type": file.mimetype,
     "content-length": String(file.bytes.length),
+    "content-disposition": "attachment",
+    "content-security-policy": "default-src 'none'; sandbox",
   })
   if (file.fileName) {
     headers.set(
@@ -323,7 +357,10 @@ async function getGroup(account: ApiAccount, jid: string): Promise<Response> {
 
 function errorResponse(error: unknown): Response {
   if (error instanceof RequestError) {
-    return Response.json({ error: error.message, code: error.code }, { status: error.status })
+    return Response.json(
+      { error: error.message, code: error.code, send_reference: error.sendReference },
+      { status: error.status },
+    )
   }
   if (whatsappStatus(error) !== null) {
     return Response.json({ error: errorText(error), code: "whatsapp_error" }, { status: 502 })

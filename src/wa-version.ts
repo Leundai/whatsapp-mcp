@@ -24,6 +24,7 @@ export async function waWebVersion(
 
 async function fetchWaWebVersion(): Promise<WaVersion | undefined> {
   const response = await fetch(SERVICE_WORKER_URL, {
+    signal: AbortSignal.timeout(4000),
     headers: {
       "sec-fetch-site": "none",
       "user-agent":

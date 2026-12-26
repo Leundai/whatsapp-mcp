@@ -1,5 +1,8 @@
-function offsetAt(instantMs: number, timeZone: string): number {
-  const parts = new Intl.DateTimeFormat("en-US", {
+// Reuse the formatter while walking a page of messages from one account.
+let cached: { zone: string; formatter: Intl.DateTimeFormat } | undefined
+function formatter(timeZone: string) {
+  if (cached?.zone === timeZone) return cached.formatter
+  const next = new Intl.DateTimeFormat("en-US", {
     timeZone,
     hourCycle: "h23",
     year: "numeric",
@@ -8,7 +11,12 @@ function offsetAt(instantMs: number, timeZone: string): number {
     hour: "2-digit",
     minute: "2-digit",
     second: "2-digit",
-  }).formatToParts(new Date(instantMs))
+  })
+  cached = { zone: timeZone, formatter: next }
+  return next
+}
+function offsetAt(instantMs: number, timeZone: string): number {
+  const parts = formatter(timeZone).formatToParts(new Date(instantMs))
   const part = (type: Intl.DateTimeFormatPartTypes): number =>
     Number(parts.find((entry) => entry.type === type)?.value ?? 0)
   const wallAsUtc = Date.UTC(
@@ -29,15 +37,33 @@ export function formatLocal(unixSeconds: number, timeZone: string): string {
 }
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/
-const HAS_OFFSET = /(Z|[+-]\d{2}:?\d{2})$/i
+const TIME =
+  /^\d{4}-\d{2}-\d{2}[ T](?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/i
 
 // Without an offset the input is wall-clock time in `timeZone`; a bare date is its midnight.
 export function parseLocal(input: string, timeZone: string): number {
   const text = input.trim()
-  if (HAS_OFFSET.test(text)) return Math.floor(Date.parse(text) / 1000)
-  const wall = Date.parse(DATE_ONLY.test(text) ? `${text}T00:00:00Z` : `${text.replace(" ", "T")}Z`)
-  if (Number.isNaN(wall)) throw new Error(`not an ISO date or date-time: ${input}`)
+  const day = text.slice(0, 10)
+  const date = Date.parse(day + "T00:00:00Z")
+  const match = TIME.exec(text)
+  if (
+    (!match && !DATE_ONLY.test(text)) ||
+    !Number.isFinite(date) ||
+    new Date(date).toISOString().slice(0, 10) !== day
+  )
+    throw new Error("Use a valid calendar date (YYYY-MM-DD) or an ISO date and time.")
+  if (match?.[1]) {
+    const instant = Date.parse(text.replace(" ", "T"))
+    if (!Number.isFinite(instant))
+      throw new Error("Invalid time zone offset. Use an ISO date and time.")
+    return Math.floor(instant / 1000)
+  }
+  const wall = match ? Date.parse(text.replace(" ", "T") + "Z") : date
+  if (!Number.isFinite(wall)) throw new Error("Invalid local time.")
   // Two passes settle the offset across a DST transition.
   const first = wall - offsetAt(wall, timeZone)
-  return Math.floor((wall - offsetAt(first, timeZone)) / 1000)
+  const instant = wall - offsetAt(first, timeZone)
+  if (instant + offsetAt(instant, timeZone) !== wall)
+    throw new Error("This local time does not exist. Supply an explicit ISO offset.")
+  return Math.floor(instant / 1000)
 }

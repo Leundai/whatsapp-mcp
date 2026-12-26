@@ -9,9 +9,9 @@ const WebhookTools = z
   .pipe(z.enum(["manage", "read", "off"]))
 export type WebhookTools = z.output<typeof WebhookTools>
 
-/** The mode, `manage` when unset, or a message that says what to fix. */
+/** Missing deployment settings should never grant webhook management. */
 export function readWebhookTools(value: string | undefined): WebhookTools | { error: string } {
-  if (value === undefined || value.trim() === "") return "manage"
+  if (value === undefined || value.trim() === "") return "off"
   const mode = WebhookTools.safeParse(value)
   return mode.success
     ? mode.data

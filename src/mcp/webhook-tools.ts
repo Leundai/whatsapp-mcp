@@ -36,6 +36,18 @@ export function registerWebhookTools(
   if (options.mode === "off") return
   const time = (ms: number) => formatLocal(Math.floor(ms / 1000), options.timeZone)
 
+  const present = (hook: Parameters<typeof presentWebhook>[0]) => {
+    const value = presentWebhook(hook, time)
+    // Read-only clients can check receiver health without getting signed URLs.
+    if (options.mode === "read") {
+      value.url = new URL(hook.url).origin
+      value.last_delivery = hook.lastDelivery
+        ? { ...presentDelivery(hook.lastDelivery, time), last_error: null }
+        : null
+    }
+    return value
+  }
+
   server.registerTool(
     "list_webhooks",
     {
@@ -47,7 +59,7 @@ export function registerWebhookTools(
     },
     async () => {
       const webhooks = await account.listWebhooks()
-      return json({ webhooks: webhooks.map((webhook) => presentWebhook(webhook, time)) })
+      return json({ webhooks: webhooks.map(present) })
     },
   )
 
@@ -64,8 +76,12 @@ export function registerWebhookTools(
       const found = await account.getWebhook(input.id)
       if (!found) throw notFound(input.id)
       return json({
-        webhook: presentWebhook(found.webhook, time),
-        deliveries: found.deliveries.map((delivery) => presentDelivery(delivery, time)),
+        webhook: present(found.webhook),
+        deliveries: found.deliveries.map((delivery) =>
+          options.mode === "read"
+            ? { ...presentDelivery(delivery, time), last_error: null }
+            : presentDelivery(delivery, time),
+        ),
       })
     },
   )
@@ -77,7 +93,7 @@ export function registerWebhookTools(
     {
       title: "Create a webhook",
       description:
-        "Starts POSTing this account's events to a URL, signed with Standard Webhooks (webhook-id, webhook-timestamp and webhook-signature headers) and retried for about a day when the receiver fails. Returns the signing secret once. At most 10 webhooks per account.",
+        "Defaults to link and unlink events only. Choose message events explicitly. Starts POSTing this account's events to a URL, signed with Standard Webhooks (webhook-id, webhook-timestamp and webhook-signature headers) and retried for about a day when the receiver fails. Returns the signing secret once. At most 10 webhooks per account.",
       inputSchema: WebhookCreate,
       annotations: {
         readOnlyHint: false,
@@ -97,7 +113,7 @@ export function registerWebhookTools(
     {
       title: "Change a webhook",
       description:
-        "Changes a webhook's URL, events, chats, headers or description, pauses or resumes it, or issues a new signing secret. Fields left out keep their value.",
+        "Changes a webhook's URL, events, chats, headers or description, pauses or resumes it, or issues a new signing secret. Changing URL clears existing headers unless supplied again.",
       inputSchema: WebhookUpdate.extend({ id }),
       annotations: {
         readOnlyHint: false,

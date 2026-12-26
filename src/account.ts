@@ -16,6 +16,17 @@ import { DurableObject } from "cloudflare:workers"
 import { renderSVG } from "uqr"
 import { z } from "zod"
 
+import {
+  SERVER_VERSION,
+  followUpBrief,
+  inboxBrief,
+  preview,
+  reviewedMessages,
+  type ReviewInput,
+  type FollowUpInput,
+  type InboxInput,
+  type ToolActivity,
+} from "./assistant"
 import { handleApi } from "./api/rest"
 import { errorText, RequestError, whatsappStatus } from "./errors"
 import {
@@ -27,19 +38,46 @@ import {
   type ChatSummary,
   type MessageQuery,
   type Match,
-  type SearchHit,
   type SearchQuery,
 } from "./store/archive"
-import type { MediaFile } from "./bytes"
+import {
+  type Attachment,
+  AttachmentTransfers,
+  attachmentContent,
+  attachmentKind,
+  attachmentName,
+  bounded,
+  checkSize,
+  cleanMime,
+  isAudioAttachment,
+} from "./attachments"
+import { toBase64, type MediaFile } from "./bytes"
 import { durableKvStore } from "./store/durable-kv"
+import { SendGuard, type SendLookup, type SendResult } from "./store/sends"
+export type { SendResult } from "./store/sends"
 import type { Identity } from "./store/names"
-import { type ReadMessage, speechFromEnv, voiceTranscripts } from "./transcribe"
-import { documentsFromEnv, type MediaView, mediaViewer, visionFromEnv } from "./view-media"
+import { readAudio, speechFromEnv, voiceTranscripts } from "./transcribe"
+import {
+  documentsFromEnv,
+  type MediaMode,
+  type MediaView,
+  mediaViewer,
+  visionFromEnv,
+} from "./view-media"
+import { dropped, initialHealth, opened, restoreLegacyLink, type Health } from "./recovery"
 import { Tide } from "./tide"
+import { AiBudget, usageReport } from "./usage"
+import { lastSync, pruneOperations, readOperations, recordCounts } from "./store/operations"
 import { waWebVersion } from "./wa-version"
-import { type ContactName, removeContact, resolveAddress, saveContact } from "./whatsapp/contacts"
+import {
+  type ContactName,
+  destination,
+  removeContact,
+  resolveAddress,
+  saveContact,
+} from "./whatsapp/contacts"
 import { whatsappMedia } from "./whatsapp/media"
-import { decodeRaw, type KeyedMessage } from "./whatsapp/raw"
+import { mediaOf, decodeRaw, type KeyedMessage } from "./whatsapp/raw"
 import { type MentionTarget, mentionJid, mentionText, userOf, writes } from "./whatsapp/mentions"
 import { makeSocket, type Socket } from "./whatsapp/socket"
 import { type ArchiveChange, refreshGroupNames, syncArchive } from "./whatsapp/sync"
@@ -70,6 +108,11 @@ import { newSecret } from "./webhooks/sign"
 import { type CreatedVia, type Delivery, type Webhook, WebhookStore } from "./webhooks/store"
 import "./wasm"
 
+const ACTIVITY = "recent_tools"
+const DISCOVERY = "last_mcp_discovery"
+const LAST_SUCCESS = "last_mcp_success"
+const HEALTH = "connection_health"
+const CONNECT_TIMEOUT_MS = 45_000
 const HEARTBEAT_MS = 30_000
 // Connecting and taking what WhatsApp held usually takes seconds; a visit gives up after this.
 const VISIT_MAX_MS = 60_000
@@ -83,8 +126,6 @@ const PAIRING_MS = 3 * 60 * 1000
 // The phone starts sending history within a minute or two of a link.
 const FIRST_HISTORY_MS = 3 * 60 * 1000
 const WANTS_CONNECTION = "wants_connection"
-const IMPLICIT_DEDUP_SECONDS = 120
-const EXPLICIT_DEDUP_SECONDS = 24 * 60 * 60
 const HISTORY_WAIT_MS = 20_000
 const GROUPS_REFRESHED_AT = "groups_refreshed_at"
 // The first number to link owns the archive, and still does after it unlinks.
@@ -126,6 +167,8 @@ export interface HistorySync {
 
 export interface AccountStatus {
   readonly state: ConnectionState
+  readonly linked: boolean
+  readonly health: Health
   readonly me: string | null
   readonly myName: string | null
   readonly qrSvg: string | null
@@ -139,6 +182,7 @@ export interface AccountStatus {
 }
 
 export interface Overview extends AccountStatus {
+  readonly diagnostics: ReturnType<WhatsAppAccount["diagnostics"]>
   readonly archive: ArchiveStats
 }
 
@@ -148,13 +192,22 @@ export interface SendRequest {
   readonly replyTo?: string | undefined
   readonly mentions?: readonly string[] | undefined
   readonly idempotencyKey?: string | undefined
+  readonly expectedLatestId?: string | undefined
 }
 
-export interface SendResult {
-  readonly chatJid: string
-  readonly id: string
-  readonly deduplicated: boolean
-}
+type AssistantSend =
+  | { type: "text"; input: SendRequest }
+  | { type: "upload"; input: Attachment }
+  | {
+      type: "forward"
+      input: {
+        chat: string
+        message_id: string
+        to: string
+        idempotency_key?: string
+        expected_latest_id?: string
+      }
+    }
 
 export type Presence = "typing" | "recording" | "paused"
 
@@ -241,22 +294,60 @@ function settled(): PromiseWithResolvers<void> {
   return done
 }
 
-async function digest(parts: readonly string[]): Promise<string> {
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(parts.join("\u0000")),
-  )
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("")
-}
-
 export class WhatsAppAccount extends DurableObject<Env> {
   private readonly store = durableKvStore(this.ctx.storage)
   private readonly archive = new Archive(this.ctx.storage)
+  private readonly sends = new SendGuard(this.ctx.storage, () => this.socket?.user?.id)
   private readonly tide = new Tide({
     visitEveryMs: visitEveryMs(this.env),
     heartbeatMs: HEARTBEAT_MS,
     visitMaxMs: VISIT_MAX_MS,
   })
+  // Only the current connection can be caught up. A past sync timestamp is
+  // useful across restarts, but never authorizes an action on a new socket.
+  private caughtUpAt: number | null = null
+  private lastSyncAt = lastSync(this.ctx.storage, Date.now())
+  private readonly aiBudget = new AiBudget(this.ctx.storage)
+  private connectingAt = 0
+  private health: Health = this.ctx.storage.kv.get<Health>(HEALTH) ?? initialHealth
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env)
+    void ctx.blockConcurrencyWhile(async () => {
+      const restored = await restoreLegacyLink(ctx.storage.kv, async () => {
+        const { creds } = await createAuthenticationState(this.store)
+        return creds.registered && creds.me?.id ? jidNormalizedUser(creds.me.id) : null
+      })
+      if (restored) {
+        this.state = this.restingState()
+        console.info({ event: "legacy_link_restored" })
+      }
+      if (
+        this.linked() &&
+        ctx.storage.kv.get(WANTS_CONNECTION) &&
+        (await ctx.storage.getAlarm()) === null
+      ) {
+        await ctx.storage.setAlarm(Date.now() + 1000)
+      }
+    })
+  }
+
+  private saveHealth(health: Health): void {
+    this.health = health
+    this.ctx.storage.kv.put(HEALTH, health)
+  }
+
+  private retry(reason: Health["reason"]): void {
+    this.state = "closed"
+    this.catchUp.resolve()
+    this.qrSvg = null
+    this.lastError = "Connection interrupted. Retrying automatically."
+    this.saveHealth(dropped(this.health, reason, Date.now()))
+    recordCounts(this.ctx.storage, { retries: 1 })
+    console.warn({ event: "wa_retry", reason, attempt: this.health.failures })
+    this.ctx.waitUntil(this.setAlarm(this.health.retryAt))
+  }
+
   private socket: Socket | null = null
   // Settles when the socket has taken what WhatsApp held for it, or is gone.
   private catchUp = settled()
@@ -273,17 +364,17 @@ export class WhatsAppAccount extends DurableObject<Env> {
     socket: () => this.connected(),
   })
   private readonly transcripts = voiceTranscripts({
-    speech: speechFromEnv(this.env),
-    fetchAudio: (message) => this.files.fetch(message),
+    speech: speechFromEnv(this.env, this.aiBudget),
+    fetchAudio: (message) => this.fetchForProcessing(message),
     save: (message, transcript) =>
-      this.archive.saveTranscript(message.chatJid, message.id, transcript),
+      this.archive.saveTranscript(message.chatJid, message.id, transcript, message.deleted),
     waitUntil: (work) => this.ctx.waitUntil(work),
   })
   private readonly media = mediaViewer({
-    vision: visionFromEnv(this.env),
+    vision: visionFromEnv(this.env, this.aiBudget),
     documents: documentsFromEnv(this.env),
     transcripts: this.transcripts,
-    fetchMedia: (message) => this.files.fetch(message),
+    fetchMedia: (message) => this.fetchForProcessing(message),
     thumbnail: (message) => this.files.thumbnail(message),
     saveDescription: (message, description) =>
       this.archive.saveDescription(message.chatJid, message.id, description),
@@ -299,12 +390,18 @@ export class WhatsAppAccount extends DurableObject<Env> {
 
   /** The REST API for programs; the Worker has already authenticated the caller. */
   override async fetch(request: Request): Promise<Response> {
-    await this.wake()
+    // Checking a receipt or replaying it must work while the phone is offline.
+    // A genuinely new send calls connected() after checking for duplicates.
+    const path = new URL(request.url).pathname
+    if (!(request.method === "POST" && ["/send", "/messages", "/messages/status"].includes(path))) {
+      await this.wake()
+    }
     return handleApi(request, this)
   }
 
   async start(): Promise<AccountStatus> {
     this.refused = null
+    if (!this.linked()) this.saveHealth(initialHealth)
     await this.ctx.storage.put(WANTS_CONNECTION, true)
     if (this.linked()) this.tide.hold("use", Date.now() + USE_MS)
     else this.tide.hold("pairing", Date.now() + PAIRING_MS)
@@ -316,11 +413,60 @@ export class WhatsAppAccount extends DurableObject<Env> {
    * Someone is using the account: keeps the socket open a while, and waits for it to
    * open and take what WhatsApp held, so reads see the latest messages.
    */
-  async wake(): Promise<void> {
-    if (!this.linked()) return
-    this.tide.hold("use", Date.now() + USE_MS)
-    await this.tick()
-    await Promise.race([this.catchUp.promise, scheduler.wait(WAKE_WAIT_MS)])
+  async wake() {
+    if (this.linked()) {
+      this.tide.hold("use", Date.now() + USE_MS)
+      await this.tick()
+      if (this.caughtUpAt === null)
+        await Promise.race([this.catchUp.promise, scheduler.wait(WAKE_WAIT_MS)])
+    }
+    return this.freshness()
+  }
+
+  private syncingHistory() {
+    return (
+      this.historyBatchAt > 0 &&
+      Date.now() - this.historyBatchAt < HISTORY_IDLE_MS &&
+      this.historyProgress !== 100
+    )
+  }
+
+  private freshness() {
+    const linked = this.linked()
+    const current =
+      linked && this.state === "open" && this.caughtUpAt !== null && !this.syncingHistory()
+    const sync = current
+      ? "current"
+      : !linked
+        ? "unlinked"
+        : this.state === "open"
+          ? "syncing"
+          : this.state === "asleep"
+            ? "standby"
+            : "reconnecting"
+    return {
+      state: this.state,
+      linked,
+      as_of: new Date().toISOString(),
+      time_zone: this.env.TIMEZONE,
+      caught_up: current,
+      sync_state: sync,
+      last_sync_at: this.lastSyncAt === null ? null : new Date(this.lastSyncAt).toISOString(),
+      ...(!current
+        ? {
+            warning:
+              "Archive may be behind. Check get_diagnostics before reporting an empty inbox or drafting a reply.",
+          }
+        : {}),
+    }
+  }
+
+  // Only a WhatsApp confirmation or a committed live archive change can
+  // advance this time. Heartbeats, HTTP reads and a quiet phone do not.
+  private noteSync() {
+    const now = Date.now()
+    recordCounts(this.ctx.storage, {}, now, true)
+    this.lastSyncAt = now
   }
 
   async logout(): Promise<AccountStatus> {
@@ -339,6 +485,12 @@ export class WhatsAppAccount extends DurableObject<Env> {
   // webhooks go too: they would send the next owner's messages to the last one's.
   async erase(): Promise<AccountStatus> {
     await this.logout()
+    this.saveHealth(initialHealth)
+    this.ctx.storage.kv.delete(ACTIVITY)
+    this.ctx.storage.kv.delete(DISCOVERY)
+    this.ctx.storage.kv.delete(LAST_SUCCESS)
+    this.sends.forgetActive()
+    this.lastSyncAt = null
     this.archive.clear()
     this.webhooks.clear()
     this.ctx.storage.kv.delete(OWNER)
@@ -353,6 +505,8 @@ export class WhatsAppAccount extends DurableObject<Env> {
     const user = this.socket?.user
     return {
       state: this.state,
+      linked: this.linked(),
+      health: this.health,
       me: numberOf(this.socket),
       myName: user?.name || null,
       qrSvg: this.state === "pairing" ? this.qrSvg : null,
@@ -361,21 +515,118 @@ export class WhatsAppAccount extends DurableObject<Env> {
       refused: this.refused,
       startedAt: this.startedAt,
       history: {
-        active: Date.now() - this.historyBatchAt < HISTORY_IDLE_MS && this.historyProgress !== 100,
+        active: this.syncingHistory(),
         progress: this.historyProgress,
       },
     }
   }
 
-  async overview(): Promise<Overview> {
-    return { ...this.status(), archive: this.archive.stats() }
+  recordTool(activity: ToolActivity): void {
+    recordCounts(
+      this.ctx.storage,
+      { tool_calls: 1, failed_calls: activity.ok ? 0 : 1, slow_calls: activity.ms >= 5000 ? 1 : 0 },
+      activity.at,
+    )
+    const recent = this.ctx.storage.kv.get<ToolActivity[]>(ACTIVITY) ?? []
+    this.ctx.storage.kv.put(
+      ACTIVITY,
+      [activity, ...recent].toSorted((a, b) => b.at - a.at).slice(0, 6),
+    )
+    if (activity.ok && activity.at > (this.ctx.storage.kv.get<number>(LAST_SUCCESS) ?? 0)) {
+      this.ctx.storage.kv.put(LAST_SUCCESS, activity.at)
+    }
+  }
+
+  recordDiscovery(): void {
+    this.ctx.storage.kv.put(DISCOVERY, Date.now())
+  }
+
+  diagnostics(includeDaily = false) {
+    const hooks = this.webhooks.list()
+    const now = Date.now()
+    const operations = readOperations(this.ctx.storage, now, includeDaily)
+    const alwaysOn = this.linked() && (visitEveryMs(this.env) === 0 || hooks.some((h) => h.enabled))
+    return {
+      version: SERVER_VERSION,
+      ...this.freshness(),
+      operations,
+      usage: usageReport(operations.today, now, this.ctx.storage.sql.databaseSize, alwaysOn),
+      pending_delivered_at: this.caughtUpAt,
+      connection: this.health,
+      last_discovery_at: this.ctx.storage.kv.get<number>(DISCOVERY) ?? null,
+      last_tool_success_at: this.ctx.storage.kv.get<number>(LAST_SUCCESS) ?? null,
+      tools: this.ctx.storage.kv.get<ToolActivity[]>(ACTIVITY) ?? [],
+      sends: this.sends.summary(),
+      webhooks: {
+        total: hooks.length,
+        failing: hooks.filter((h) => h.enabled && h.failingSince !== null).length,
+        pending: hooks.reduce((total, h) => total + h.pending, 0),
+        paused: hooks.filter((h) => !h.enabled).length,
+      },
+    }
+  }
+
+  async inbox(input: InboxInput) {
+    const state = await this.wake()
+    const result = inboxBrief(this.archive, input, this.env.TIMEZONE)
+    this.notePreviews(result.chats)
+    return { ...state, ...result }
+  }
+
+  async followUps(input: FollowUpInput) {
+    const state = await this.wake()
+    const me = this.me()
+    const result = followUpBrief(
+      this.archive,
+      input,
+      this.env.TIMEZONE,
+      me.lid ?? me.jid,
+      Date.now(),
+    )
+    this.notePreviews(result.chats)
+    return { ...state, ...result }
+  }
+
+  private notePreviews(chats: ReturnType<typeof inboxBrief>["chats"]): void {
+    this.archive.recordReviews(
+      chats.flatMap((chat) =>
+        chat.messages.map((message) => ({
+          chatJid: chat.chat_jid,
+          id: message.message_id,
+        })),
+      ),
+      "preview",
+      Date.now(),
+    )
+  }
+
+  reviews(input: ReviewInput) {
+    return {
+      ...this.freshness(),
+      ...reviewedMessages(
+        this.archive,
+        { ...input, chat: input.chat ? this.resolveChat(input.chat) : undefined },
+        this.env.TIMEZONE,
+        Date.now(),
+      ),
+    }
+  }
+
+  async overview(includeDaily = false): Promise<Overview> {
+    return {
+      ...this.status(),
+      diagnostics: this.diagnostics(includeDaily),
+      archive: this.archive.stats(),
+    }
   }
 
   async alarm(): Promise<void> {
     try {
       await this.tick()
     } catch (error) {
-      this.lastError = errorText(error)
+      console.warn({ event: "wa_alarm_error" })
+      await this.ctx.storage.setAlarm(Date.now() + HEARTBEAT_MS)
+      throw error
     } finally {
       await this.deliver()
     }
@@ -393,31 +644,84 @@ export class WhatsAppAccount extends DurableObject<Env> {
     return this.archive.findPeople(text, limit)
   }
 
-  async getMessages(query: MessageQuery, transcribeVoice: boolean): Promise<ReadMessage[]> {
+  private messageRows(query: MessageQuery) {
     const senderJid = query.senderJid === undefined ? undefined : this.resolveChat(query.senderJid)
-    const messages = this.archive.getMessages({
+    return this.archive.getMessages({
       ...query,
       chatJid: this.resolveChat(query.chatJid),
       senderJid,
     })
-    return this.transcripts.read(messages, transcribeVoice)
   }
 
-  async getMessageContext(
-    chatJid: string,
-    id: string,
-    around: number,
+  // Read the cursor, identity and latest message from the same snapshot. Only
+  // transcribe the rows returned to the client, never the extra pagination row.
+  async historyWindow(
+    query: MessageQuery | { chatJid: string; anchor: string; around: number },
     transcribeVoice: boolean,
-  ): Promise<ReadMessage[]> {
-    const messages = this.archive.getMessageContext(this.resolveChat(chatJid), id, around)
-    return this.transcripts.read(messages, transcribeVoice)
+  ) {
+    const state = await this.wake()
+    const syncAtRead = this.catchUp
+    const jid = this.resolveChat(query.chatJid)
+    const rows =
+      "anchor" in query
+        ? this.archive.getMessageContext(jid, query.anchor, query.around)
+        : this.messageRows({ ...query, limit: query.limit + 1 })
+    const hasMore = "limit" in query && rows.length > query.limit
+    const page = hasMore ? rows.slice(1) : rows
+    const latest = this.archive.latestMessageId(jid)
+    const quotedId =
+      "anchor" in query ? page.find((row) => row.id === query.anchor)?.quotedId : null
+    const original =
+      quotedId && !page.some((row) => row.id === quotedId)
+        ? this.archive.getMessage(jid, quotedId)
+        : null
+    const messages = await this.transcripts.read(page, transcribeVoice, { skipDeleted: true })
+    this.archive.recordReviews(page, "history", Date.now())
+    if (original) this.archive.recordReviews([original], "preview", Date.now())
+    return {
+      ...state,
+      ...(state.caught_up && (syncAtRead !== this.catchUp || !this.freshness().caught_up)
+        ? {
+            caught_up: false,
+            sync_state: "interrupted",
+            warning: "Sync changed during the read. Refresh the latest messages before drafting.",
+          }
+        : {}),
+      read_receipts: false,
+      chat: this.chatRef(jid),
+      latest_message_id: latest,
+      includes_latest: !!latest && page.at(-1)?.id === latest,
+      ...("limit" in query ? { next_before_message_id: hasMore ? page[0]?.id : null } : {}),
+      ...(original ? { quoted_preview: preview(original, this.env.TIMEZONE) } : {}),
+      messages,
+    }
   }
 
-  async viewMedia(chatJid: string, id: string): Promise<MediaView> {
+  private requireActiveMessage(chat: string, id: string): void {
+    if (!this.archive.hasActiveMessage(chat, id)) throw new Error("Media not found or deleted")
+  }
+
+  private async fetchForProcessing(message: ArchivedMessage): Promise<MediaFile> {
+    const file = await this.files.fetch(message)
+    // A revoke during the download must stop the file before it reaches AI.
+    // Owner API reads of previously archived messages retain their own policy.
+    if (!message.deleted) this.requireActiveMessage(message.chatJid, message.id)
+    return file
+  }
+
+  async viewMedia(chatJid: string, id: string, mode: MediaMode = "auto"): Promise<MediaView> {
     const chat = this.resolveChat(chatJid)
     const message = this.archive.getMessage(chat, id)
-    if (!message) throw new Error(`message ${id} not found in ${chat}`)
-    return this.media.view(message)
+    if (!message || message.deleted) throw new Error("Media not found or deleted")
+    // Check before previews, cached descriptions and any inference. A rejection
+    // must never turn into a second attempt with another decoder.
+    const raw = this.archive.getRaw(chat, id)
+    if (raw && mediaOf(decodeRaw(raw))?.viewOnce) throw new Error("View-once media is not opened")
+    const view = await this.media.view(message, mode)
+    // A revocation can arrive while a download or text conversion is in progress.
+    this.requireActiveMessage(chat, id)
+    this.archive.recordReviews([message], "media", Date.now())
+    return view
   }
 
   /**
@@ -427,7 +731,7 @@ export class WhatsAppAccount extends DurableObject<Env> {
   async downloadMedia(chatJid: string, id: string): Promise<DownloadedMedia> {
     const chat = this.resolveChat(chatJid)
     const message = this.archive.getMessage(chat, id)
-    if (!message)
+    if (!message || message.deleted)
       throw new RequestError(404, "message_not_found", `message ${id} not found in ${chat}`)
     if (!message.media) throw new RequestError(409, "no_media", `message ${id} carries no media`)
     const size = message.media.bytes ?? 0
@@ -442,36 +746,255 @@ export class WhatsAppAccount extends DurableObject<Env> {
     return { ...file, fileName: message.media.fileName }
   }
 
-  searchMessages(query: SearchQuery): SearchHit[] {
+  searchMessages(query: SearchQuery) {
     const chatJid = query.chatJid === undefined ? undefined : this.resolveChat(query.chatJid)
     const senderJid = query.senderJid === undefined ? undefined : this.resolveChat(query.senderJid)
-    return this.archive.searchMessages({ ...query, chatJid, senderJid })
+    const page = this.archive.searchMessages({
+      ...query,
+      chatJid,
+      senderJid,
+      limit: query.limit + 1,
+    })
+    const hits = page.slice(0, query.limit)
+    this.archive.recordReviews(hits, "search", Date.now())
+    return {
+      hits,
+      next_offset: page.length > query.limit ? (query.offset ?? 0) + query.limit : null,
+    }
   }
 
   async send(request: SendRequest): Promise<SendResult> {
-    const socket = await this.connected()
-    const chatJid = this.resolveChat(request.to)
+    const chatJid = destination(this.archive, request.to)
+    if (!request.text.trim())
+      throw new RequestError(400, "invalid_request", "Enter a message before sending.")
     const targets = await this.mentionTargets(chatJid, request.mentions ?? [])
     const mentions = targets.map((target) => target.jid)
     const text = mentionText(request.text, targets)
-    const requestKey =
-      request.idempotencyKey ?? (await digest([chatJid, text, request.replyTo ?? "", ...mentions]))
-    const window = request.idempotencyKey ? EXPLICIT_DEDUP_SECONDS : IMPLICIT_DEDUP_SECONDS
-    const previous = this.archive.findSend(requestKey, window)
-    if (previous) return { chatJid, id: previous, deduplicated: true }
+    const fields = [text, request.replyTo ?? "", ...new Set(mentions.toSorted())]
+    const phone = this.archive.phoneJidOf(chatJid)
+    return this.sends.run(
+      {
+        chat: chatJid,
+        prefix: "",
+        key: request.idempotencyKey,
+        expected: request.expectedLatestId,
+        parts: [chatJid, ...fields],
+        alternateParts: phone && phone !== chatJid ? [phone, ...fields] : undefined,
+        legacyParts: [chatJid, text, request.replyTo ?? "", ...mentions],
+      },
+      async (reserve) => {
+        const socket = await this.connected()
+        this.checkDraft(chatJid, request.expectedLatestId)
+        const quoted = this.quote(chatJid, request.replyTo)
+        return (
+          await socket.sendMessage(chatJid, { text, mentions }, { quoted, messageId: reserve() })
+        )?.key.id
+      },
+    )
+  }
 
-    const quoted = request.replyTo ? this.rawMessage(chatJid, request.replyTo) : undefined
-    const sent = await socket.sendMessage(chatJid, { text, mentions }, { quoted })
-    const id = sent?.key.id
-    if (!id) throw new Error("WhatsApp did not return a message id")
-    // The echo of the sent message is what makes `message.sent`.
-    this.archive.rememberSend(requestKey, id)
-    return { chatJid, id, deduplicated: false }
+  sendStatus(lookup: SendLookup) {
+    return this.sends.status(lookup)
+  }
+
+  // Expected refusals are ordinary RPC results. Throwing them across the
+  // object boundary loses error codes and can put private details in logs.
+  async assistantSend(action: AssistantSend) {
+    try {
+      if (action.type === "text") return await this.send(action.input)
+      if (action.type === "upload") return await this.sendAttachment(action.input)
+      const { chat, message_id, to, idempotency_key, expected_latest_id } = action.input
+      return await this.forwardAttachment(chat, message_id, to, idempotency_key, expected_latest_id)
+    } catch (error) {
+      if (!(error instanceof RequestError)) throw error
+      return {
+        code: error.code,
+        status: error.code === "send_unknown" ? "unknown" : "blocked",
+        error: error.message,
+        retry_automatically: false,
+        ...(error.sendReference ? { send_reference: error.sendReference } : {}),
+      }
+    }
+  }
+
+  unconfirmedSends(offset: number) {
+    const rows = this.sends.unconfirmed()
+    const checks = rows.slice(offset, offset + 8).map((row) => {
+      const jid = this.archive.canonical(row.chat)
+      return {
+        ...row,
+        chat: this.archive.getChat(jid)?.name ?? this.archive.getPerson(jid).name ?? jid,
+      }
+    })
+    return { checks, next_offset: offset + 8 < rows.length ? offset + 8 : null }
+  }
+
+  private checkDraft(chat: string, expected?: string): void {
+    if (expected === undefined) return
+    if (!this.freshness().caught_up) {
+      throw new RequestError(
+        409,
+        "not_connected",
+        "Draft not sent. Wait for WhatsApp to finish syncing, then review the chat.",
+      )
+    }
+    const latest = this.archive.latestMessageId(chat)
+    if (latest !== expected || this.archive.getMessage(chat, latest)?.deleted) {
+      throw new RequestError(
+        409,
+        "chat_changed",
+        "Draft not sent. Read the latest messages and ask for approval again. Do not bypass expected_latest_id.",
+      )
+    }
+  }
+
+  private quote(chat: string, id?: string): KeyedMessage | undefined {
+    if (!id) return undefined
+    if (this.archive.getMessage(chat, id)?.deleted) {
+      throw new RequestError(
+        409,
+        "chat_changed",
+        "The quoted message was deleted. Review this chat before replying.",
+      )
+    }
+    return this.rawMessage(chat, id)
+  }
+
+  private readonly transfers = new AttachmentTransfers()
+
+  private attachment(chat: string, id: string) {
+    const message = this.archive.getMessage(chat, id)
+    if (!message?.media || message.deleted) throw new Error("Attachment missing or deleted")
+    const raw = this.rawMessage(chat, id)
+    const info = mediaOf(raw)
+    if (!info || info.viewOnce) throw new Error("Cannot open or forward this attachment")
+    checkSize(message.media.bytes)
+    return {
+      raw,
+      mimetype: cleanMime(info.mimetype),
+      kind: message.kind,
+      fileName: attachmentName(message.media.fileName, message.kind, info.mimetype),
+    }
+  }
+
+  // Protected HTTP downloads and explicit originals never start inference.
+  async getAttachment(
+    chat: string,
+    id: string,
+    assistant = true,
+    mode: "original" | "auto" = "original",
+  ) {
+    const chatJid = this.resolveChat(chat)
+    const file = await this.transfers.run("read", async () => {
+      const { raw, ...info } = this.attachment(chatJid, id)
+      const stream = await (await this.connected()).downloadMedia(raw, "stream")
+      const data = await bounded(stream)
+      return { ...info, data }
+    })
+    // Release the transfer before inference so photos and PDFs need not wait.
+    // Re-read after any queue and download delay to catch revocations and newly
+    // cached text. Reuse the downloaded bytes when a transcript is missing.
+    let speech
+    if (assistant && mode === "auto" && isAudioAttachment(file.kind, file.mimetype)) {
+      const message = this.archive.getMessage(chatJid, id)
+      if (!message || message.deleted) throw new Error("Media not found or deleted")
+      const { transcript, transcriptStatus, transcriptError } = await readAudio(
+        this.transcripts,
+        message,
+        { bytes: file.data, mimetype: file.mimetype },
+      )
+      speech = { transcript, transcriptStatus, transcriptError }
+    }
+    this.requireActiveMessage(chatJid, id)
+    if (assistant) this.archive.recordReviews([{ chatJid, id }], "media", Date.now())
+    return { ...file, speech }
+  }
+
+  async sendAttachment(input: Attachment): Promise<SendResult> {
+    const chat = destination(this.archive, input.to)
+    const kind = attachmentKind(input)
+    const hash = toBase64(new Uint8Array(await crypto.subtle.digest("SHA-256", input.data)))
+    const fields = [
+      hash,
+      input.mimetype,
+      kind === "document" ? input.fileName : "",
+      kind,
+      input.caption ?? "",
+      input.replyTo ?? "",
+    ]
+    const phone = this.archive.phoneJidOf(chat)
+    return this.sends.run(
+      {
+        chat,
+        prefix: "media:",
+        key: input.idempotencyKey,
+        expected: input.expectedLatestId,
+        parts: [chat, ...fields],
+        alternateParts: phone && phone !== chat ? [phone, ...fields] : undefined,
+        legacyParts: [
+          chat,
+          hash,
+          input.mimetype,
+          input.fileName,
+          input.kind,
+          input.caption ?? "",
+          input.replyTo ?? "",
+        ],
+      },
+      (reserve) =>
+        this.transfers.run("send", async () => {
+          const socket = await this.connected()
+          this.checkDraft(chat, input.expectedLatestId)
+          const quoted = this.quote(chat, input.replyTo)
+          const result = await socket.sendMessage(chat, attachmentContent(input), {
+            quoted,
+            messageId: reserve(),
+            processMedia: async (bytes, type, client) => ({
+              upload: await client.uploadMedia(bytes, type),
+            }),
+          })
+          return result?.key.id
+        }),
+    )
+  }
+
+  async forwardAttachment(
+    chat: string,
+    id: string,
+    to: string,
+    idempotencyKey?: string,
+    expectedLatestId?: string,
+  ): Promise<SendResult> {
+    const source = this.resolveChat(chat)
+    const target = destination(this.archive, to)
+    const phone = this.archive.phoneJidOf(target)
+    return this.sends.run(
+      {
+        chat: target,
+        prefix: "forward-media:",
+        key: idempotencyKey,
+        expected: expectedLatestId,
+        parts: [source, id, target],
+        alternateParts: phone && phone !== target ? [source, id, phone] : undefined,
+      },
+      (reserve) =>
+        this.transfers.run("send", async () => {
+          const socket = await this.connected()
+          this.checkDraft(target, expectedLatestId)
+          const raw = this.attachment(source, id).raw
+          const result = await socket.sendMessage(
+            target,
+            { forward: raw },
+            { messageId: reserve() },
+          )
+          return result?.key.id
+        }),
+    )
   }
 
   async react(chatJid: string, messageId: string, emoji: string): Promise<void> {
     const socket = await this.connected()
-    const jid = this.resolveChat(chatJid)
+    const jid = destination(this.archive, chatJid)
     const { key } = this.rawMessage(jid, messageId)
     await socket.sendMessage(jid, { react: { text: emoji, key } })
     if (this.archive.saveReaction(jid, messageId, null, emoji, Date.now())) {
@@ -491,7 +1014,7 @@ export class WhatsAppAccount extends DurableObject<Env> {
     mentions: readonly string[] = [],
   ): Promise<string> {
     const socket = await this.connected()
-    const jid = this.resolveChat(chatJid)
+    const jid = destination(this.archive, chatJid)
     const { key } = this.rawMessage(jid, messageId)
     if (!key.fromMe) {
       throw new RequestError(
@@ -527,7 +1050,7 @@ export class WhatsAppAccount extends DurableObject<Env> {
 
   async deleteMessage(chatJid: string, messageId: string): Promise<void> {
     const socket = await this.connected()
-    const jid = this.resolveChat(chatJid)
+    const jid = destination(this.archive, chatJid)
     const { key } = this.rawMessage(jid, messageId)
     await socket.sendMessage(jid, { delete: key })
     if (this.archive.applyRevoke(jid, messageId)) {
@@ -635,7 +1158,10 @@ export class WhatsAppAccount extends DurableObject<Env> {
   /** A chat's messages in the shape webhooks carry them. */
   async readMessages(query: MessageQuery, transcribeVoice: boolean): Promise<MessagesData> {
     const chatJid = this.resolveChat(query.chatJid)
-    const messages = await this.getMessages({ ...query, chatJid }, transcribeVoice)
+    const messages = await this.transcripts.read(
+      this.messageRows({ ...query, chatJid }),
+      transcribeVoice,
+    )
     const self = this.self()
     return {
       chat: chatData(this.chatRef(chatJid)),
@@ -650,7 +1176,9 @@ export class WhatsAppAccount extends DurableObject<Env> {
     transcribeVoice: boolean,
   ): Promise<MessageData | null> {
     const jid = this.resolveChat(chatJid)
-    const [message] = await this.getMessageContext(jid, id, 0, transcribeVoice)
+    const row = this.archive.getMessage(jid, id)
+    if (!row) return null
+    const [message] = await this.transcripts.read([row], transcribeVoice)
     if (!message) return null
     return {
       chat: chatData(this.chatRef(jid)),
@@ -782,8 +1310,26 @@ export class WhatsAppAccount extends DurableObject<Env> {
       : { open: false, visit: false, wakeAt: null }
     if (plan.visit) this.ctx.storage.kv.put(LAST_VISIT_AT, now)
     if (plan.open) {
-      await this.ensureConnected().catch((error: unknown) => {
-        this.lastError = errorText(error)
+      // Arm the watchdog before touching the network. Even a canceled startup
+      // must leave a future alarm behind.
+      await this.setAlarm(plan.wakeAt)
+      if (
+        this.socket &&
+        this.state === "connecting" &&
+        now - this.connectingAt >= CONNECT_TIMEOUT_MS
+      ) {
+        const stalled = this.socket
+        this.socket = null
+        this.retry("timeout")
+        await stalled.end(undefined)
+        return
+      }
+      if (this.health.retryAt && this.health.retryAt > now) {
+        await this.setAlarm(this.health.retryAt)
+        return
+      }
+      await this.ensureConnected().catch(() => {
+        if (this.state !== "closed") this.retry("startup")
       })
     } else {
       await this.sleep()
@@ -799,6 +1345,7 @@ export class WhatsAppAccount extends DurableObject<Env> {
     await this.opening?.catch(() => undefined)
     const socket = this.socket
     this.socket = null
+    this.caughtUpAt = null
     this.catchUp.resolve()
     this.qrSvg = null
     if (this.state !== "logged_out") this.state = this.restingState()
@@ -811,7 +1358,7 @@ export class WhatsAppAccount extends DurableObject<Env> {
 
   // What the state is with no socket, also for a new object before it plans.
   private restingState(): ConnectionState {
-    return this.linked() ? "asleep" : "idle"
+    return this.linked() ? "asleep" : this.owner() ? "logged_out" : "idle"
   }
 
   // Never pushed later, so steady webhook traffic cannot starve the tide.
@@ -962,6 +1509,7 @@ export class WhatsAppAccount extends DurableObject<Env> {
     if (state === "linked" && linked) return
     if (state === "unlinked" && !linked) return
     if (state !== "refused") this.ctx.storage.kv.put(LINKED, state === "linked")
+    if (state === "unlinked") recordCounts(this.ctx.storage, { unlinks: 1 })
     this.emit([connectionEvent(state, { me, owner: this.owner(), error }, Date.now())])
   }
 
@@ -990,6 +1538,9 @@ export class WhatsAppAccount extends DurableObject<Env> {
       } while (this.drainAgain)
       if (Date.now() - this.prunedAt > PRUNE_EVERY_MS) {
         this.webhooks.prune(Date.now())
+        this.archive.pruneReviews(Date.now())
+        this.sends.prune(Date.now())
+        pruneOperations(this.ctx.storage, Date.now())
         this.prunedAt = Date.now()
       }
     } catch (error) {
@@ -1020,6 +1571,8 @@ export class WhatsAppAccount extends DurableObject<Env> {
   }
 
   private async openSocket(): Promise<void> {
+    this.caughtUpAt = null
+    this.connectingAt = Date.now()
     this.state = "connecting"
     this.catchUp = Promise.withResolvers()
     const [auth, version] = await Promise.all([
@@ -1029,9 +1582,31 @@ export class WhatsAppAccount extends DurableObject<Env> {
     // The socket connects on creation; progress arrives as `connection.update`.
     // While a linked device is available, WhatsApp holds back the phone's notifications.
     const socket = makeSocket({ auth, version, markOnlineOnConnect: false })
-    // A socket that was dropped or refused no longer speaks for the account.
+    // The Rust bridge drains the offline queue before announcing "open".
+    // Hold its confirmation only for this socket and this connection attempt.
+    // Never publish it until the open handler has verified the archive owner.
+    let earlyDelivery = false
     socket.ev.on("connection.update", (update) => {
-      if (this.socket === socket) this.onConnectionUpdate(socket, update)
+      if (this.socket !== socket) return
+      if (
+        update.connection === "connecting" ||
+        update.connection === "close" ||
+        update.qr ||
+        update.receivedPendingNotifications === false
+      )
+        earlyDelivery = false
+      if (
+        !update.connection &&
+        !update.qr &&
+        update.receivedPendingNotifications === true &&
+        (this.state === "connecting" || this.state === "pairing")
+      ) {
+        earlyDelivery = true
+        return
+      }
+      const delivered = update.connection === "open" && earlyDelivery
+      if (update.connection === "open") earlyDelivery = false
+      this.onConnectionUpdate(socket, update, delivered)
     })
     syncArchive(socket, this.archive, {
       accepts: () => this.socket === socket && this.ownedBy(socket),
@@ -1044,9 +1619,12 @@ export class WhatsAppAccount extends DurableObject<Env> {
       onHistoryBatch: (progress) => {
         this.historyBatchAt = Date.now()
         this.tide.hold("history", this.historyBatchAt + HISTORY_IDLE_MS)
-        if (progress !== null) this.historyProgress = progress
+        this.historyProgress = progress
       },
-      onChanges: (changes) => this.publish(changes),
+      onChanges: (changes) => {
+        if (this.state === "open" && this.caughtUpAt !== null) this.noteSync()
+        this.publish(changes)
+      },
     })
     this.socket = socket
   }
@@ -1061,12 +1639,35 @@ export class WhatsAppAccount extends DurableObject<Env> {
     return owner === null || numberOf(socket) === owner
   }
 
-  private onConnectionUpdate(socket: Socket, update: HostConnectionUpdate): void {
-    if (update.receivedPendingNotifications === true) {
-      this.catchUp.resolve()
-      this.tide.release("visit")
-      // A visit ends here, unless something else holds the socket.
-      this.ctx.waitUntil(this.tick())
+  private resetCatchUp() {
+    this.caughtUpAt = null
+    this.catchUp.resolve()
+    this.catchUp = Promise.withResolvers()
+  }
+
+  private onConnectionUpdate(
+    socket: Socket,
+    update: HostConnectionUpdate,
+    earlyDelivery: boolean,
+  ): void {
+    // The bridge retries a transient loss on the *same* socket. Invalidate
+    // the old catch-up signal immediately without opening a competing socket.
+    if (this.state === "open" && update.connection === "connecting") {
+      this.resetCatchUp()
+      this.connectingAt = Date.now()
+      this.state = "connecting"
+      this.qrSvg = null
+      this.saveHealth({ ...this.health, lastDrop: this.connectingAt, reason: "transport" })
+      recordCounts(this.ctx.storage, { retries: 1 })
+      console.info({ event: "wa_reconnecting" })
+    } else if (
+      this.state === "open" &&
+      this.caughtUpAt !== null &&
+      !update.connection &&
+      update.receivedPendingNotifications === false
+    ) {
+      // A new backlog can also appear without a transport change.
+      this.resetCatchUp()
     }
     if (update.qr) {
       this.state = "pairing"
@@ -1083,25 +1684,49 @@ export class WhatsAppAccount extends DurableObject<Env> {
       if (me && !owner) this.ctx.storage.kv.put(OWNER, me)
       this.tide.release("pairing")
       if (!this.linked()) this.tide.hold("history", Date.now() + FIRST_HISTORY_MS)
+      else if (this.health.lastOpen !== null) recordCounts(this.ctx.storage, { reconnects: 1 })
+      if (this.state === "open") this.resetCatchUp()
+      this.saveHealth(opened(this.health, Date.now()))
+      console.info({ event: "wa_open" })
       this.state = "open"
       this.qrSvg = null
       this.lastError = null
       this.connectionChanged("linked", me, null)
       this.ctx.waitUntil(this.refreshGroups())
     } else if (update.connection === "close") {
+      this.caughtUpAt = null
       // `close` is terminal for this socket; the next heartbeat builds a new one,
       // unless the device was unlinked.
       const error = update.lastDisconnect?.error
       this.lastError = error?.message ?? "connection closed"
       if (isBoom(error, DisconnectReason.loggedOut)) {
+        console.warn({ event: "wa_unlinked" })
+        this.saveHealth({
+          ...this.health,
+          lastDrop: Date.now(),
+          reason: DisconnectReason.loggedOut,
+          retryAt: null,
+        })
         this.forgetCredentials()
         this.connectionChanged("unlinked", numberOf(socket), this.lastError)
         void this.ctx.storage.put(WANTS_CONNECTION, false)
       } else {
         this.socket = null
-        this.state = "closed"
+        this.retry(whatsappStatus(error) ?? "transport")
       }
       this.catchUp.resolve()
+    }
+    if (
+      (earlyDelivery || update.receivedPendingNotifications === true) &&
+      this.state === "open" &&
+      this.ownedBy(socket)
+    ) {
+      this.caughtUpAt = Date.now()
+      this.noteSync()
+      console.info({ event: "wa_sync_ready", early_delivery: earlyDelivery })
+      this.catchUp.resolve()
+      this.tide.release("visit")
+      this.ctx.waitUntil(this.tick())
     }
   }
 
@@ -1121,6 +1746,9 @@ export class WhatsAppAccount extends DurableObject<Env> {
   // stays: linking the same number again merges into it.
   private forgetCredentials(): void {
     this.socket = null
+    this.caughtUpAt = null
+    this.catchUp.resolve()
+    this.qrSvg = null
     this.store.clear()
     this.state = "logged_out"
   }

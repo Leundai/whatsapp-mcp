@@ -1,22 +1,33 @@
-export type Lang = "en" | "pt"
+export type Lang = "en" | "pt" | "es"
 
-export const LOCALE: Record<Lang, string> = { en: "en", pt: "pt-BR" }
+export const LOCALE: Record<Lang, string> = { en: "en", pt: "pt-BR", es: "es-MX" }
 
 export function requestLang(request: Request): Lang {
-  return (request.headers.get("accept-language") ?? "").toLowerCase().startsWith("pt") ? "pt" : "en"
+  const lang = request.headers.get("accept-language")?.slice(0, 2).toLowerCase()
+  return lang === "pt" || lang === "es" ? lang : "en"
 }
 
 const en = {
   credit: "Brought to you by",
   auth: {
+    permission: "Choose what this app can do",
+    standard: "Read and write",
+    standardNote:
+      "Also send files and messages, edit or delete messages, react and change contacts.",
+    manage: "Read, write and manage webhooks",
+    hooks: "Also let the app forward future messages and events to other servers.",
     signIn: "Sign in",
     signInLead: "Type the password of this server to manage the WhatsApp account {account}.",
     password: "Password",
     submit: "Sign in",
     wrong: "That password was not accepted. Use the SECRET you set when deploying this server.",
     tooMany: "Too many attempts. Wait a minute and try again.",
+    reviewOnly: "Review only",
+    reviewNote:
+      "Read and search messages, open files, summarize and draft. No sending or changes to WhatsApp.",
     allowTitle: "Let {client} use your WhatsApp?",
-    allowLead: "It will be able to read, search and send messages as the account {account}.",
+    allowLead:
+      "This app can access private messages and files in {account}. Grant access only to an app you trust.",
     publishedBy: "Published by {domain}.",
     selfRegistered: "This app registered itself, so its name is not verified.",
     sendsTo: "Access is sent to {host}.",
@@ -27,6 +38,135 @@ const en = {
     failed: "This request could not be completed",
   },
   pairing: {
+    experience: {
+      title: "Connection check",
+      syncAt: "Last confirmed sync · {time}",
+      waitingSync: "Waiting for WhatsApp to confirm sync.",
+      behind: "New messages may be missing. Check WhatsApp on your phone before replying.",
+      standby: "On standby",
+      activityMonth: "Activity over the last 30 days",
+      tracked:
+        "First record in this window · {date}. Daily totals use UTC. Days without activity are omitted.",
+      noData: "No activity recorded yet.",
+      daily: "Daily breakdown",
+      calls: "Tool calls",
+      errors: "Failed",
+      slow: "5 s or longer",
+      attempts: "Send attempts",
+      duplicates: "Duplicates stopped",
+      reopens: "Reconnections",
+      retryEvents: "Retry events",
+      unlinks: "Unlinks",
+      voiceJobs: "Audio requests",
+      imageJobs: "Image descriptions",
+      estimated: "Estimated neurons",
+      limitedJobs: "AI requests blocked",
+      usage: "Cloudflare usage",
+      budget: "AI today · {percent}% of local budget",
+      aiDaily: "Estimated voice and image usage today",
+      units: "{used} of {limit} neurons",
+      mediaToday: "Audio requests · {voice} ({seconds} s recorded) · Image descriptions · {images}",
+      unknownDuration: "Audio requests with unknown length · {count}",
+      remaining: "Local budget resets {time}. The shared plan includes {limit} neurons a day.",
+      limited: "AI requests held back today · {count}. Saved text and messaging still work.",
+      near: "AI usage is near the local budget. Open only the voice notes you need.",
+      runtime: "Estimated runtime over {days} days online",
+      runtimeValue: "{used} of {limit} GB-s",
+      storage: "Connector database · {mb} MB",
+      estimate:
+        "Estimates cover this connector only. Check Cloudflare Billing for shared usage and actual charges.",
+      reopened: "Reconnections include restarts. Send attempts do not confirm delivery.",
+      sync: "WhatsApp sync",
+      agent: "Last assistant request",
+      reviews: "What assistants opened",
+      reviewNote:
+        "Reading here leaves WhatsApp chats unread. This private list shows the latest access to each message across assistants, up to 500 messages in seven days.",
+      onlyUnread: "Only chats with unread messages",
+      empty: "No matching messages yet.",
+      refresh: "Refresh",
+      prev: "Previous",
+      next: "Next",
+      range: "Showing {first}–{last}",
+      unread: "{count} unread in this chat",
+      read: "No unread messages in this chat",
+      outgoing: "Sent by you",
+      incoming: "Received",
+      shown: "Shown {when}",
+      sent: "Message from {when}",
+      unavailable: "Couldn’t load the history. Try refreshing.",
+      listed: "Tools listed",
+      discovery: "Tools last listed",
+      lastSuccess: "Last successful request",
+      verify:
+        "Ask your assistant to run get_diagnostics to verify access. Signing in here only opens this page.",
+      receipts: "WhatsApp read receipts are off for assistant tools.",
+      sentStats:
+        "In the last 24 hours, the connector recorded {attempts} send attempts and stopped {retries} duplicate requests.",
+      needsCheck: "Check unconfirmed sends ({count})",
+      checkNote:
+        "These messages may have gone through. Check each chat on your phone before sending anything again. Times are local to this device.",
+      checkCode: "Copy check for your assistant",
+      checkPrompt:
+        "Use get_send_status with send_reference {ref}. Tell me what is known about this send. Do not send or change anything.",
+      preview: "Preview",
+      history: "Chat",
+      search: "Search",
+      media: "Media",
+      events: "Webhooks",
+      current: "Caught up",
+      syncing: "Syncing",
+      retry: "Reconnecting",
+      unlinked: "Waiting for link",
+      ok: "Success",
+      failed: "Failed",
+      audioStatus: {
+        ready: "Transcript ready",
+        original: "Original audio only",
+        no_speech: "No speech detected",
+        unavailable: "Transcript unavailable",
+        pending: "Transcribing",
+      },
+      noRequests: "No requests yet",
+      pending: "pending",
+      failing: "failing",
+      off: "None configured",
+      activity: "Recent requests and diagnostics",
+      privacy:
+        "The report shows the last six tools, outcomes, timings and references. It leaves out messages, transcripts, phone numbers and passwords.",
+      copy: "Copy diagnostics",
+      retries: "Retries",
+      drop: "Last drop",
+      actions: "Device settings",
+      try: "Prompts for your assistant",
+      prompts: [
+        [
+          "Catch up",
+          "Use get_inbox_brief to summarize my unread WhatsApp chats. Flag questions and deadlines. Tell me if sync is behind. Leave chats unread.",
+        ],
+        [
+          "Check for follow-ups",
+          "Use get_follow_ups to find direct WhatsApp chats from the past week where the other person wrote last. Separate likely questions from conversations that look resolved. Send nothing.",
+        ],
+        [
+          "What did my assistant open?",
+          "Use get_assistant_reviews to show me what assistants fetched in chats that are still unread. Keep them unread.",
+        ],
+        [
+          "Prepare a reply",
+          "Show me the latest customer question and draft a reply in their language. Wait for my approval.",
+        ],
+        [
+          "Check the connection",
+          "Run only get_diagnostics. Report access, link and sync state. Do not open chats, send or change anything.",
+        ],
+      ],
+    },
+    accessHint:
+      "If your phone is linked and the app asks you to sign in again, reconnect only the MCP connector. Keep your password and QR code out of chat.",
+    lastOpen: "Last connected",
+    retry: "Next retry",
+    asleep: "Linked · on standby",
+    tools: "Other developer options",
     loading: ["Checking the connection", "One moment."],
     offline: ["The server is not answering", "Trying again in a few seconds."],
     notLinked: [
@@ -65,7 +205,7 @@ const en = {
     fresh: "+{count} new",
     reconnecting: [
       "Reconnecting to WhatsApp",
-      "The connection dropped. It comes back on its own within a minute.",
+      "Automatic retries are on. Keep the phone linked and leave the archive in place.",
     ],
     lastError: "Last error: ",
     link: "Link WhatsApp",
@@ -82,25 +222,25 @@ const en = {
     copied: "Copied",
     connect: {
       oauth: [
-        "Connect your agent",
-        "Add the endpoint as a connector in Claude, ChatGPT or any MCP client. It opens this server in your browser, where you type the password and allow it.",
+        "Connect your assistant",
+        "Copy this URL into Dot, ChatGPT, Claude or another remote MCP client. Choose OAuth. In your browser, check the app and destination, then select Review only to start.",
       ],
       api_key: [
-        "Connect your agent",
-        "Any MCP client works: point it at the endpoint and send the password as a Bearer token in the Authorization header. It is the SECRET you set when deploying.",
+        "Connect your assistant",
+        "Use a trusted client with a secure credential store. A Bearer token grants full access using your server password.",
       ],
       both: [
-        "Connect your agent",
-        "Add the endpoint as a connector in Claude, ChatGPT or any MCP client and allow it in your browser. Clients that send a fixed header can send the password as a Bearer token instead. It is the SECRET you set when deploying.",
+        "Connect your assistant",
+        "Add the endpoint as a connector in Dot, Claude, ChatGPT or any MCP client and allow it in your browser. Clients that send a fixed header can send the password as a Bearer token instead. It is the SECRET you set when deploying.",
       ],
     },
     endpoint: "MCP endpoint",
     claude: "Claude Code",
     pi: "pi",
-    piNote: {
-      oauth: "Then sign in with <code>pi mcp login whatsapp</code>.",
+    cliNote: {
+      oauth: "Then sign in with <code>{client} mcp login whatsapp</code>.",
       api_key: "Put the SECRET in the <code>WHATSAPP_MCP_SECRET</code> environment variable first.",
-      both: "Then sign in with <code>pi mcp login whatsapp</code>.",
+      both: "Then sign in with <code>{client} mcp login whatsapp</code>.",
     },
     webhooks: {
       title: "Webhooks",
@@ -150,14 +290,24 @@ const en = {
 const pt: typeof en = {
   credit: "Feito por",
   auth: {
+    permission: "Escolha o que o app pode fazer",
+    standard: "Leitura e escrita",
+    standardNote:
+      "Também permite enviar mensagens e arquivos, editar ou apagar mensagens, reagir e alterar contatos.",
+    manage: "Leitura, escrita e gestão de webhooks",
+    hooks: "Também permite encaminhar mensagens e eventos futuros a outros servidores.",
     signIn: "Entrar",
     signInLead: "Digite a senha deste servidor para gerenciar a conta de WhatsApp {account}.",
     password: "Senha",
     submit: "Entrar",
     wrong: "Senha incorreta. Use o SECRET que você definiu no deploy deste servidor.",
     tooMany: "Tentativas demais. Espere um minuto e tente de novo.",
+    reviewOnly: "Somente consulta",
+    reviewNote:
+      "Ler e buscar mensagens, abrir arquivos, resumir e criar rascunhos. Sem envios nem alterações no WhatsApp.",
     allowTitle: "Permitir que {client} use seu WhatsApp?",
-    allowLead: "Ele poderá ler, buscar e enviar mensagens pela conta {account}.",
+    allowLead:
+      "O app terá acesso a mensagens e arquivos privados de {account}. Permita apenas apps de confiança.",
     publishedBy: "Publicado por {domain}.",
     selfRegistered: "Este app se registrou sozinho, então o nome dele não é verificado.",
     sendsTo: "O acesso vai para {host}.",
@@ -168,6 +318,139 @@ const pt: typeof en = {
     failed: "Não foi possível concluir este pedido",
   },
   pairing: {
+    experience: {
+      title: "Verificar conexão",
+      syncAt: "Última sincronização confirmada · {time}",
+      waitingSync: "Aguardando a confirmação de sincronização do WhatsApp.",
+      behind: "Pode haver mensagens pendentes. Confira o WhatsApp no celular antes de responder.",
+      standby: "Em espera",
+      activityMonth: "Atividade nos últimos 30 dias",
+      tracked:
+        "Primeiro registro no período · {date}. Os totais diários usam UTC. Dias sem atividade são omitidos.",
+      noData: "Ainda não há atividade registrada.",
+      daily: "Detalhes por dia",
+      calls: "Consultas",
+      errors: "Com erro",
+      slow: "5 s ou mais",
+      attempts: "Tentativas de envio",
+      duplicates: "Duplicatas evitadas",
+      reopens: "Reconexões",
+      retryEvents: "Novas tentativas",
+      unlinks: "Desvinculações",
+      voiceJobs: "Pedidos de áudio",
+      imageJobs: "Descrições de imagem",
+      estimated: "Neurônios estimados",
+      limitedJobs: "Pedidos de IA bloqueados",
+      usage: "Uso da Cloudflare",
+      budget: "IA hoje · {percent}% do limite local",
+      aiDaily: "Uso estimado de áudio e imagens hoje",
+      units: "{used} de {limit} neurônios",
+      mediaToday:
+        "Pedidos de áudio · {voice} ({seconds} s registrados) · Descrições de imagem · {images}",
+      unknownDuration: "Pedidos de áudio sem duração conhecida · {count}",
+      remaining:
+        "O limite local é renovado em {time}. O plano compartilhado inclui {limit} neurônios por dia.",
+      limited:
+        "Pedidos de IA bloqueados hoje · {count}. As mensagens e os textos salvos continuam disponíveis.",
+      near: "O uso de IA se aproxima do limite local. Abra só os áudios necessários.",
+      runtime: "Tempo de execução estimado em {days} dias online",
+      runtimeValue: "{used} de {limit} GB-s",
+      storage: "Banco de dados do conector · {mb} MB",
+      estimate:
+        "As estimativas cobrem apenas este conector. Consulte a cobrança da Cloudflare para ver o uso compartilhado e os valores reais.",
+      reopened:
+        "As reconexões incluem reinicializações. Tentativas de envio não confirmam a entrega.",
+      sync: "WhatsApp",
+      agent: "Última consulta do assistente",
+      reviews: "O que os assistentes abriram",
+      reviewNote:
+        "As consultas não marcam as conversas como lidas. Esta lista privada mostra o último acesso de qualquer assistente a cada mensagem, até 500 mensagens em sete dias.",
+      onlyUnread: "Só conversas com mensagens não lidas",
+      empty: "Nenhuma mensagem encontrada.",
+      refresh: "Atualizar",
+      prev: "Anterior",
+      next: "Próxima",
+      range: "Exibindo {first}–{last}",
+      unread: "Não lidas nesta conversa · {count}",
+      read: "Sem mensagens não lidas nesta conversa",
+      outgoing: "Enviada por você",
+      incoming: "Recebida",
+      shown: "Exibida em {when}",
+      sent: "Mensagem de {when}",
+      unavailable: "Não foi possível carregar o histórico. Tente atualizar.",
+      listed: "Ferramentas listadas",
+      discovery: "Última lista de ferramentas",
+      lastSuccess: "Última consulta com sucesso",
+      verify:
+        "Peça ao assistente para executar get_diagnostics e conferir o acesso. Entrar aqui só abre esta página.",
+      receipts: "As ferramentas do assistente não enviam confirmações de leitura.",
+      sentStats:
+        "Nas últimas 24 horas, o conector registrou {attempts} tentativas de envio e bloqueou {retries} solicitações duplicadas.",
+      needsCheck: "Conferir envios sem confirmação ({count})",
+      checkNote:
+        "Essas mensagens podem ter sido enviadas. Confira cada conversa no celular antes de reenviar. Os horários são deste dispositivo.",
+      checkCode: "Copiar consulta para o assistente",
+      checkPrompt:
+        "Use get_send_status com send_reference {ref}. Diga o que se sabe sobre esse envio. Não envie nem altere nada.",
+      preview: "Prévia",
+      history: "Conversa",
+      search: "Busca",
+      media: "Mídia",
+      events: "Webhooks",
+      current: "Em dia",
+      syncing: "Sincronizando",
+      retry: "Reconectando",
+      unlinked: "Aguardando vínculo",
+      ok: "Sucesso",
+      failed: "Falha",
+      audioStatus: {
+        ready: "Transcrição pronta",
+        original: "Só áudio original",
+        no_speech: "Nenhuma fala detectada",
+        unavailable: "Transcrição indisponível",
+        pending: "Transcrevendo",
+      },
+      noRequests: "Sem consultas",
+      pending: "pendentes",
+      failing: "com falha",
+      off: "Nenhum configurado",
+      activity: "Consultas recentes e diagnóstico",
+      privacy:
+        "O relatório inclui as seis últimas ferramentas, resultados, tempos e referências. Omite mensagens, transcrições, telefones e senhas.",
+      copy: "Copiar diagnóstico",
+      retries: "Tentativas",
+      drop: "Última queda",
+      actions: "Configurações do dispositivo",
+      try: "Sugestões para o assistente",
+      prompts: [
+        [
+          "Resumo",
+          "Use get_inbox_brief para resumir as conversas não lidas. Destaque perguntas e prazos. Avise se a sincronização estiver atrasada. Não marque como lidas.",
+        ],
+        [
+          "Revisar conversas",
+          "Use get_follow_ups para buscar conversas diretas no WhatsApp da última semana em que a outra pessoa escreveu por último. Separe possíveis perguntas de conversas já resolvidas. Não envie nada.",
+        ],
+        [
+          "O que o assistente abriu?",
+          "Use get_assistant_reviews para mostrar o que os assistentes consultaram nas conversas que continuam com mensagens não lidas. Não marque como lidas.",
+        ],
+        [
+          "Preparar resposta",
+          "Mostre a última pergunta de um cliente e prepare uma resposta no idioma dele. Aguarde minha aprovação.",
+        ],
+        [
+          "Verificar conexão",
+          "Use apenas get_diagnostics. Informe a permissão, o vínculo e a sincronização. Não abra conversas, envie ou altere nada.",
+        ],
+      ],
+    },
+    accessHint:
+      "Se o WhatsApp estiver vinculado e o app pedir acesso novamente, autorize apenas o conector MCP. Não compartilhe sua senha ou código QR no chat.",
+    lastOpen: "Última conexão",
+    retry: "Próxima tentativa",
+    asleep: "Vinculado · em espera",
+    tools: "Outras opções para desenvolvedores",
     loading: ["Verificando a conexão", "Um instante."],
     offline: ["O servidor não está respondendo", "Tentando de novo em alguns segundos."],
     notLinked: [
@@ -225,7 +508,7 @@ const pt: typeof en = {
     connect: {
       oauth: [
         "Conecte seu agente",
-        "Adicione o endpoint como conector no Claude, no ChatGPT ou em qualquer cliente MCP. Ele abre este servidor no navegador, onde você digita a senha e permite o acesso.",
+        "Copie a URL para o Dot, ChatGPT, Claude ou outro cliente MCP remoto. Escolha OAuth. No navegador, confira o app e o destino e comece com Somente consulta.",
       ],
       api_key: [
         "Conecte seu agente",
@@ -239,10 +522,10 @@ const pt: typeof en = {
     endpoint: "Endpoint MCP",
     claude: "Claude Code",
     pi: "pi",
-    piNote: {
-      oauth: "Depois entre com <code>pi mcp login whatsapp</code>.",
+    cliNote: {
+      oauth: "Depois entre com <code>{client} mcp login whatsapp</code>.",
       api_key: "Antes, coloque o SECRET na variável de ambiente <code>WHATSAPP_MCP_SECRET</code>.",
-      both: "Depois entre com <code>pi mcp login whatsapp</code>.",
+      both: "Depois entre com <code>{client} mcp login whatsapp</code>.",
     },
     webhooks: {
       title: "Webhooks",
@@ -250,7 +533,7 @@ const pt: typeof en = {
       empty: "Nenhum webhook ainda.",
       add: "Adicionar webhook",
       url: "URL",
-      urlHint: "https://seu-servidor.exemplo.com/whatsapp",
+      urlHint: "https://seu-servidor.example.com/whatsapp",
       events: "Eventos",
       eventNames: {
         "message.received": "Mensagens recebidas",
@@ -289,4 +572,287 @@ const pt: typeof en = {
   },
 }
 
-export const TEXT: Record<Lang, typeof en> = { en, pt }
+const es: typeof en = {
+  credit: "Creado por",
+  auth: {
+    signIn: "Iniciar sesión",
+    signInLead:
+      "Escribe la contraseña del servidor para administrar la cuenta de WhatsApp {account}.",
+    password: "Contraseña del servidor",
+    submit: "Entrar",
+    wrong: "La contraseña es incorrecta. Usa la contraseña que configuraste para el servidor.",
+    tooMany: "Demasiados intentos. Espera un minuto y vuelve a intentarlo.",
+    permission: "Elige qué puede hacer esta aplicación",
+    reviewOnly: "Solo consulta",
+    reviewNote:
+      "Leer y buscar mensajes, abrir archivos, resumir y preparar borradores. Sin envíos ni cambios en WhatsApp.",
+    standard: "Lectura y escritura",
+    standardNote:
+      "También permite enviar mensajes y archivos, editar o borrar mensajes, reaccionar y modificar contactos.",
+    manage: "Lectura, escritura y gestión de webhooks",
+    allowTitle: "¿Permitir que {client} use tu WhatsApp?",
+    allowLead:
+      "La aplicación podrá acceder a mensajes y archivos privados de {account}. Autoriza solo aplicaciones de confianza.",
+    publishedBy: "Publicado por {domain}.",
+    selfRegistered: "La aplicación se registró por su cuenta. Su nombre no está verificado.",
+    sendsTo: "Se dará acceso a {host}.",
+    loopback:
+      "Se dará acceso a una aplicación de esta computadora. Continúa solo si tú iniciaste la conexión.",
+    allow: "Permitir",
+    deny: "Cancelar",
+    failed: "No se pudo completar la solicitud",
+    hooks: "También permite reenviar mensajes y eventos futuros a otros servidores.",
+  },
+  pairing: {
+    experience: {
+      title: "Estado de la conexión",
+      syncAt: "Última sincronización confirmada · {time}",
+      waitingSync: "Esperando que WhatsApp confirme la sincronización.",
+      behind: "Pueden faltar mensajes nuevos. Revisa WhatsApp en tu teléfono antes de responder.",
+      standby: "En espera",
+      activityMonth: "Actividad de los últimos 30 días",
+      tracked:
+        "Los totales diarios usan UTC. Se omiten días sin actividad. Primer registro del periodo · {date}",
+      noData: "Todavía no hay actividad registrada.",
+      daily: "Detalle por día",
+      calls: "Consultas",
+      errors: "Con error",
+      slow: "5 s o más",
+      attempts: "Intentos de envío",
+      duplicates: "Duplicados evitados",
+      reopens: "Reconexiones",
+      retryEvents: "Reintentos",
+      unlinks: "Desvinculaciones",
+      voiceJobs: "Solicitudes de audio",
+      imageJobs: "Descripciones de imágenes",
+      estimated: "Neuronas estimadas",
+      limitedJobs: "Solicitudes de IA bloqueadas",
+      usage: "Uso de Cloudflare",
+      budget: "IA hoy · {percent}% del límite local",
+      aiDaily: "Uso estimado de audio e imágenes hoy",
+      units: "{used} de {limit} neuronas",
+      mediaToday:
+        "Solicitudes de audio · {voice} ({seconds} s registrados) · Descripciones de imágenes · {images}",
+      unknownDuration: "Audios sin duración conocida · {count}",
+      remaining:
+        "El plan compartido incluye {limit} neuronas al día. El límite local se reinicia el {time}",
+      limited:
+        "Solicitudes de IA bloqueadas hoy · {count}. Puedes seguir enviando mensajes y leyendo textos guardados.",
+      near: "El uso de IA se acerca al límite local. Abre solo los audios que necesites.",
+      runtime: "Tiempo de ejecución estimado en {days} días en línea",
+      runtimeValue: "{used} de {limit} GB-s",
+      storage: "Base de datos del conector · {mb} MB",
+      estimate:
+        "Las estimaciones solo cubren este conector. Consulta la facturación de Cloudflare para ver el uso compartido y los cargos reales.",
+      reopened: "Las reconexiones incluyen reinicios. Un intento de envío no confirma la entrega.",
+      sync: "WhatsApp",
+      agent: "Última consulta del asistente",
+      reviews: "Lo que consultaron los asistentes",
+      reviewNote:
+        "Las consultas dejan tus chats sin leer. Esta lista privada muestra la última vez que un asistente consultó cada mensaje. Incluye hasta 500 mensajes de los últimos siete días.",
+      onlyUnread: "Solo chats con mensajes sin leer",
+      empty: "No hay mensajes que mostrar.",
+      refresh: "Actualizar",
+      prev: "Anterior",
+      next: "Siguiente",
+      range: "Mostrando {first}–{last}",
+      unread: "Sin leer en este chat · {count}",
+      read: "Sin mensajes pendientes de leer",
+      outgoing: "Enviaste",
+      incoming: "Recibiste",
+      shown: "Consulta del {when}",
+      sent: "Mensaje del {when}",
+      unavailable: "No se pudo cargar el historial. Intenta actualizarlo.",
+      listed: "Lista consultada",
+      discovery: "Última lista de herramientas",
+      lastSuccess: "Última consulta correcta",
+      verify:
+        "Pide a tu asistente que ejecute get_diagnostics para verificar el acceso. Iniciar sesión aquí solo abre esta página.",
+      receipts: "Los asistentes no envían confirmaciones de lectura al consultar WhatsApp.",
+      sentStats:
+        "En las últimas 24 horas, el conector registró {attempts} intentos de envío y bloqueó {retries} solicitudes duplicadas.",
+      needsCheck: "Revisar envíos sin confirmar ({count})",
+      checkNote:
+        "Es posible que estos mensajes ya se hayan enviado. Revisa cada chat en tu teléfono antes de volver a enviar algo. Las horas corresponden a este dispositivo.",
+      checkCode: "Copiar consulta para tu asistente",
+      checkPrompt:
+        "Usa get_send_status con send_reference {ref}. Dime qué se sabe de este envío. No envíes ni cambies nada.",
+      preview: "Vista previa",
+      history: "Conversación",
+      search: "Búsqueda",
+      media: "Multimedia",
+      events: "Webhooks",
+      current: "Al día",
+      syncing: "Sincronizando",
+      retry: "Reconectando",
+      unlinked: "Sin vincular",
+      ok: "Correcta",
+      failed: "Falló",
+      audioStatus: {
+        ready: "Transcripción lista",
+        original: "Solo audio original",
+        no_speech: "No se detectó voz",
+        unavailable: "Transcripción no disponible",
+        pending: "Transcribiendo",
+      },
+      noRequests: "Sin consultas",
+      pending: "pendientes",
+      failing: "con errores",
+      off: "Sin configurar",
+      activity: "Consultas recientes y diagnóstico",
+      privacy:
+        "El informe incluye las últimas seis herramientas, resultados, tiempos y referencias. Omite mensajes, transcripciones, teléfonos y contraseñas.",
+      copy: "Copiar diagnóstico",
+      retries: "Reintentos",
+      drop: "Última desconexión",
+      actions: "Ajustes del dispositivo",
+      try: "Prueba con tu asistente",
+      prompts: [
+        [
+          "Ponerme al día",
+          "Usa get_inbox_brief para resumir mis chats de WhatsApp sin leer. Destaca preguntas y fechas límite. Avísame si falta sincronizar. Déjalos sin leer.",
+        ],
+        [
+          "Revisar posibles pendientes",
+          "Usa get_follow_ups para buscar chats directos de WhatsApp de los últimos siete días donde la otra persona escribió al final. Separa las preguntas pendientes de los casos que parecen resueltos. No envíes nada.",
+        ],
+        [
+          "¿Qué consultó mi asistente?",
+          "Usa get_assistant_reviews para mostrarme qué consultaron los asistentes en los chats que siguen sin leer. Déjalos sin leer.",
+        ],
+        [
+          "Preparar una respuesta",
+          "Muéstrame la última pregunta de un cliente y prepara una respuesta en su idioma. Espera mi aprobación.",
+        ],
+        [
+          "Revisar la conexión",
+          "Usa solo get_diagnostics. Dime el nivel de acceso y el estado del vínculo y la sincronización. No abras chats, envíes ni cambies nada.",
+        ],
+      ],
+    },
+    loading: ["Revisando la conexión", "Un momento."],
+    offline: ["El servidor no responde", "Volveremos a intentarlo en unos segundos."],
+    notLinked: [
+      "Vincula tu WhatsApp",
+      "Ten a la mano el teléfono de la cuenta. Abre esta página en una computadora para ver el código QR.",
+    ],
+    unlinked: [
+      "WhatsApp necesita vincularse de nuevo",
+      "Tu historial sigue aquí. Vuelve a vincular el mismo número sin borrar el historial.",
+    ],
+    refused: [
+      "Esta cuenta pertenece a otro número",
+      "Intentaste vincular {tried}. Para conservar el historial, vincula {owner}.",
+    ],
+    connecting: ["Conectando con WhatsApp", "Espera unos segundos. No desvincules el teléfono."],
+    pairing: [
+      "Escanea el código QR",
+      "El código se actualiza solo. Mantén esta página abierta hasta que tu teléfono confirme la conexión.",
+    ],
+    steps: [
+      "Abre WhatsApp en el teléfono.",
+      "En Configuración o en el menú de tres puntos, toca Dispositivos vinculados.",
+      "Toca Vincular un dispositivo y apunta la cámara al código.",
+    ],
+    phoneNote:
+      "Si estás en el teléfono, abre esta página en una computadora para escanear el código.",
+    linked: "Cuenta vinculada · {name}",
+    archived:
+      "Tienes <strong>{messages}</strong> mensajes de <strong>{chats}</strong> chats desde el {date}.",
+    syncStart:
+      "Esperando los primeros mensajes. Mantén WhatsApp abierto en tu teléfono durante unos minutos.",
+    syncing:
+      "Tu teléfono está enviando el historial. Han llegado <strong>{messages}</strong> mensajes de <strong>{chats}</strong> chats.",
+    history: "historial",
+    live: "Recibiendo mensajes",
+    lastMessage: "último mensaje {ago}",
+    fresh: "+{count} nuevos",
+    reconnecting: [
+      "Recuperando la conexión",
+      "Reintentaremos automáticamente. No desvincules el teléfono ni borres el historial.",
+    ],
+    lastError: "Último error · ",
+    link: "Vincular WhatsApp",
+    linking: "Vinculando…",
+    unlink: "Desvincular este dispositivo",
+    unlinking: "Desvinculando…",
+    confirmUnlink:
+      "¿Desvincular WhatsApp? Para volver a conectarte tendrás que escanear otro código. Se conservará el historial.",
+    erase: "Borrar el historial",
+    erasing: "Borrando…",
+    confirmErase:
+      "¿Eliminar para siempre los mensajes, chats, nombres y webhooks de esta cuenta? No se puede deshacer.",
+    copy: "Copiar",
+    copied: "Copiado",
+    connect: {
+      oauth: [
+        "Conectar tu asistente",
+        "Copia esta dirección en Dot, ChatGPT, Claude u otro cliente MCP remoto. Elige OAuth. En el navegador revisa la app y el destino. Para empezar, elige Solo consulta.",
+      ],
+      api_key: [
+        "Conectar tu asistente",
+        "Configura la dirección y usa la contraseña del servidor como token Bearer.",
+      ],
+      both: [
+        "Conectar tu asistente",
+        "Copia esta dirección en tu cliente MCP e inicia sesión en el navegador o usa un token Bearer.",
+      ],
+    },
+    endpoint: "Dirección MCP",
+    claude: "Claude Code",
+    pi: "pi",
+    cliNote: {
+      oauth: "Después usa <code>{client} mcp login whatsapp</code>.",
+      api_key: "Primero define <code>WHATSAPP_MCP_SECRET</code>.",
+      both: "Después usa <code>{client} mcp login whatsapp</code>.",
+    },
+    accessHint:
+      "Si WhatsApp está vinculado y la app pide iniciar sesión, vuelve a autorizar solo el conector MCP. Nunca compartas la contraseña ni el código QR en el chat.",
+    lastOpen: "Última conexión",
+    retry: "Próximo intento",
+    asleep: "Vinculado · en espera",
+    tools: "Otras opciones para desarrolladores",
+    webhooks: {
+      title: "Webhooks",
+      lead: "Elige qué eventos enviar a tu servidor. Para recibir solo avisos de vinculación, deja marcada únicamente la última opción. Cada envío lleva una firma.",
+      empty: "Aún no hay webhooks.",
+      add: "Agregar webhook",
+      url: "Dirección del servidor",
+      urlHint: "https://tu-servidor.example.com/whatsapp",
+      events: "Eventos",
+      eventNames: {
+        "message.received": "Mensajes recibidos",
+        "message.sent": "Mensajes enviados",
+        "message.edited": "Ediciones",
+        "message.deleted": "Eliminaciones",
+        "message.reaction": "Reacciones",
+        "account.connection": "Vinculación y desvinculación",
+      },
+      transcribe: "Transcribir audios antes del envío (hasta 8 segundos más, con costo por minuto)",
+      create: "Agregar",
+      creating: "Agregando…",
+      cancel: "Cancelar",
+      test: "Probar",
+      testing: "Probando…",
+      testOk: "Entregado en {ms} ms (HTTP {status}).",
+      testFailed: "No se entregó. {error}",
+      pause: "Pausar",
+      resume: "Reanudar",
+      remove: "Eliminar",
+      confirmRemove: "¿Eliminar este webhook y descartar los envíos pendientes?",
+      secret: "Clave de firma",
+      secretNote:
+        "Cópiala ahora. Solo se muestra una vez. Verifica webhook-signature con una biblioteca de Standard Webhooks.",
+      status: { ok: "Activo", failing: "Con errores", disabled: "Pausado" },
+      reason: { gone: "el servidor respondió 410 Gone", failing: "falló durante 3 días" },
+      allEvents: "todos los eventos",
+      allChats: "todos los chats",
+      someChats: { one: "1 chat", other: "{count} chats" },
+      pending: "{count} pendientes",
+      lastDelivery: "último intento {ago}",
+      never: "sin envíos",
+    },
+  },
+}
+
+export const TEXT: Record<Lang, typeof en> = { en, pt, es }

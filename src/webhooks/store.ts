@@ -276,7 +276,11 @@ export class WebhookStore {
       sets.push(`${column} = ?`)
       values.push(value)
     }
-    if (patch.url !== undefined) set("url", patch.url)
+    if (patch.url !== undefined) {
+      set("url", patch.url)
+      // Never carry a receiver's saved credentials over to a new destination.
+      if (patch.url !== row.url && patch.headers === undefined) set("headers", "{}")
+    }
     if (patch.events !== undefined) set("events", JSON.stringify(patch.events))
     if (patch.chats !== undefined)
       set("chats", patch.chats === null ? null : JSON.stringify(patch.chats))

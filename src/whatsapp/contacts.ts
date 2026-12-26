@@ -43,6 +43,22 @@ export function resolveAddress(archive: Pick<Archive, "canonical">, to: string):
   return archive.canonical(`${digits}${PN_SUFFIX}`)
 }
 
+// Never extract digits from a name, note, or pasted list of recipients for a write.
+export function destination(archive: Pick<Archive, "canonical">, input: string): string {
+  const target = input.trim()
+  const phone = /^\+?[0-9 ()-]+$/.test(target) && /^\d{8,15}$/.test(target.replace(/\D/g, ""))
+  const jid = /^(?:\d{8,15}(?::\d+)?@s\.whatsapp\.net|\d+(?::\d+)?@lid|\d+(?:-\d+)?@g\.us)$/.test(
+    target,
+  )
+  if (!phone && !jid)
+    throw new RequestError(
+      400,
+      "invalid_address",
+      "Choose one chat ID from find_chats or provide a complete phone number with country code.",
+    )
+  return resolveAddress(archive, target)
+}
+
 export interface ContactTarget {
   readonly jid: string
   readonly pn: string
@@ -52,7 +68,7 @@ export function contactTarget(
   archive: Pick<Archive, "canonical" | "phoneJidOf">,
   to: string,
 ): ContactTarget {
-  const jid = resolveAddress(archive, to)
+  const jid = destination(archive, to)
   if (!jid.endsWith(LID_SUFFIX) && !jid.endsWith(PN_SUFFIX)) throw new NotAPersonError(jid)
   const pn = archive.phoneJidOf(jid)
   if (!pn) throw new PhoneUnknownError(jid)

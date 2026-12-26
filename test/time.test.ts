@@ -36,6 +36,17 @@ describe("parseLocal", () => {
 
   test("rejects what is not a date", () => {
     expect(() => parseLocal("ontem", SAO_PAULO)).toThrow()
+    for (const bad of [
+      "junkZ",
+      "2026-02-30",
+      "2026-02-30T13:00:00Z",
+      "2026-11-15T18:20+03:74",
+      "2026-03-08 02:30",
+      "2026-10-08 24:30",
+    ]) {
+      expect(() => parseLocal(bad, NEW_YORK)).toThrow()
+    }
+    expect(parseLocal("2026-10-08T12:32:00.510-03:00", NEW_YORK)).toBe(INSTANT)
   })
 })
 

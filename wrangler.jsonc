@@ -1,6 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "whatsapp-mcp",
+  "minify": true,
+  "upload_source_maps": false,
   "main": "src/index.ts",
   "compatibility_date": "2026-10-08",
   // OAuth clients can point the Worker at a metadata URL. This keeps those fetches off private addresses.
@@ -9,7 +11,7 @@
   // per-version preview URLs would only add more ways in.
   "workers_dev": true,
   "preview_urls": false,
-  "observability": { "enabled": true },
+  "observability": { "enabled": true, "redact_query_string": true },
   "secrets": { "required": ["SECRET"] },
   // OAuth clients and grants. Created on the first deploy.
   "kv_namespaces": [{ "binding": "OAUTH_KV" }],
@@ -32,10 +34,10 @@
     // Language image descriptions are written in, e.g. "pt". English if empty.
     "DESCRIBE_LANGUAGE": "",
     // "oauth", "api_key" (SECRET as a Bearer token) or "both".
-    "AUTH_MODE": "both",
+    "AUTH_MODE": "oauth",
     // What MCP clients can do with webhooks: "manage", "read" (list only) or "off".
     // The REST API and the pairing page manage them in every mode.
-    "WEBHOOK_TOOLS": "manage",
+    "WEBHOOK_TOOLS": "off",
     // Minutes between visits to WhatsApp to take the messages it held. "0" keeps the
     // socket open all day, which costs about 330,000 GB-s a month per account.
     "VISIT_MINUTES": "5",

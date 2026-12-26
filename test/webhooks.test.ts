@@ -191,6 +191,12 @@ describe("webhook queue", () => {
     expect(store.list()).toHaveLength(0)
   })
 
+  test("changing a receiver clears its saved headers", () => {
+    const { store } = storeWith({ headers: { Authorization: "test" } })
+    store.update("wh_0", { url: "https://new.example.com" }, T0)
+    expect(store.target("wh_0", T0)?.headers).toEqual({})
+  })
+
   test("header values never come back, only their names", () => {
     const { store } = storeWith({ headers: { Authorization: "Bearer s3cret" } })
     const webhook = store.get("wh_0")
@@ -316,10 +322,10 @@ describe("webhook delivery", () => {
 })
 
 describe("webhook input", () => {
-  test("defaults to every event in every direct chat and group", () => {
+  test("defaults to link events only", () => {
     const input = WebhookCreate.parse({ url: "https://hooks.example.com" })
     expect(input).toMatchObject({
-      events: ["*"],
+      events: ["account.connection"],
       chats: null,
       chat_types: ["direct", "group"],
       transcribe_voice: false,

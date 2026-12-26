@@ -3,6 +3,7 @@
 // Unix seconds.
 import type { MediaInfo, MessageKind } from "../whatsapp/message"
 import { migrate } from "./migrations"
+import { DAILY_SCHEMA } from "./operations"
 import {
   type Identity,
   isNameSource,
@@ -12,7 +13,7 @@ import {
 } from "./names"
 import type { SqlDatabase } from "./sql"
 
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `CREATE TABLE phone_lids (
     pn TEXT PRIMARY KEY,
     lid TEXT NOT NULL
@@ -114,7 +115,7 @@ const MIGRATIONS = [
     INSERT INTO messages_fts (rowid, text, transcript) VALUES (new.rowid, new.text, new.transcript);
   END`,
   `INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')`,
-  // What an image shows and the text in it, once view_media opened it.
+  // Searchable image descriptions and document text after conversion.
   `ALTER TABLE messages ADD COLUMN description TEXT`,
   `DROP TRIGGER messages_fts_insert`,
   `DROP TRIGGER messages_fts_delete`,
@@ -141,7 +142,54 @@ const MIGRATIONS = [
   `INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')`,
   // Who wrote the message a reply quotes, so a reply to this account is known as one.
   `ALTER TABLE messages ADD COLUMN quoted_sender TEXT`,
+  // Private MCP history. Keep references only and never change WhatsApp's counters.
+  `CREATE TABLE assistant_reviews (
+    chat_jid TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    reviewed_at INTEGER NOT NULL,
+    via TEXT NOT NULL,
+    PRIMARY KEY (chat_jid, message_id)
+  ) WITHOUT ROWID`,
+  `CREATE INDEX reviews_by_time ON assistant_reviews (reviewed_at DESC)`,
+  `CREATE TRIGGER reviews_on_change AFTER UPDATE OF text, deleted, edited ON messages
+   WHEN new.deleted OR old.text IS NOT new.text OR old.edited != new.edited BEGIN
+     DELETE FROM assistant_reviews WHERE chat_jid = old.chat_jid AND message_id = old.id;
+   END`,
+  `CREATE TRIGGER reviews_on_delete AFTER DELETE ON messages BEGIN
+     DELETE FROM assistant_reviews WHERE chat_jid = old.chat_jid AND message_id = old.id;
+   END`,
+  // Legacy rows continue to prevent a second send. They cannot verify the payload.
+  `ALTER TABLE sent ADD COLUMN request_hash TEXT`,
+  // New attempts are reserved before WhatsApp I/O. A non-null chat means
+  // there was no successful return yet. Only keep the address for recovery.
+  `CREATE TABLE send_attempts (
+    ref TEXT PRIMARY KEY,
+    request_hash TEXT NOT NULL,
+    draft_hash TEXT,
+    message_id TEXT NOT NULL,
+    pending_chat TEXT,
+    recorded_at INTEGER NOT NULL,
+    retries INTEGER NOT NULL DEFAULT 0
+  ) WITHOUT ROWID`,
+  `CREATE INDEX attempts_by_time ON send_attempts (recorded_at)`,
+  `CREATE INDEX attempts_by_payload ON send_attempts (request_hash, recorded_at DESC)`,
+  `CREATE TABLE send_keys (
+    key_hash TEXT PRIMARY KEY,
+    ref TEXT NOT NULL REFERENCES send_attempts(ref) ON DELETE CASCADE
+  ) WITHOUT ROWID`,
+  `CREATE INDEX keys_by_attempt ON send_keys (ref)`,
+  `CREATE INDEX legacy_sends_by_payload ON sent (request_hash, sent_at DESC)`,
+  DAILY_SCHEMA,
 ]
+
+export const REVIEW_DAYS = 7
+export const REVIEW_LIMIT = 500
+const reviewStart = (now: number) => now - REVIEW_DAYS * 86400000
+export type ReviewKind = "preview" | "history" | "search" | "media"
+export interface ReviewRef {
+  chatJid: string
+  id: string
+}
 
 const OWN_REACTION_SENDER = "me"
 
@@ -234,7 +282,7 @@ export interface ArchivedMessage {
   readonly media: MediaInfo | null
   // Null until transcribed; "" when nothing was said.
   readonly transcript: string | null
-  // Null until view_media described the image.
+  // Null until a media conversion saved searchable text.
   readonly description: string | null
   readonly edited: boolean
   readonly deleted: boolean
@@ -257,6 +305,7 @@ export interface ArchiveStats {
 export interface MessageQuery {
   readonly chatJid: string
   readonly limit: number
+  readonly beforeId?: string | undefined
   readonly before?: number | undefined
   readonly after?: number | undefined
   readonly senderJid?: string | undefined
@@ -265,6 +314,7 @@ export interface MessageQuery {
 export interface SearchQuery {
   readonly query: string
   readonly limit: number
+  readonly offset?: number | undefined
   readonly chatJid?: string | undefined
   readonly senderJid?: string | undefined
   readonly before?: number | undefined
@@ -451,6 +501,11 @@ export class Archive {
   private rekey(from: string, to: string): void {
     const exec = (query: string) => this.sql.exec(query, to, from)
     exec("UPDATE OR IGNORE messages SET chat_jid = ? WHERE chat_jid = ?")
+    exec(`INSERT INTO assistant_reviews (chat_jid, message_id, reviewed_at, via)
+          SELECT ?, message_id, reviewed_at, via FROM assistant_reviews WHERE chat_jid = ?
+          ON CONFLICT(chat_jid,message_id) DO UPDATE SET reviewed_at=excluded.reviewed_at, via=excluded.via
+          WHERE excluded.reviewed_at > reviewed_at`)
+    this.sql.exec("DELETE FROM assistant_reviews WHERE chat_jid = ?", from)
     exec("UPDATE messages SET sender_jid = ? WHERE sender_jid = ?")
     exec("UPDATE OR IGNORE reactions SET chat_jid = ? WHERE chat_jid = ?")
     exec("UPDATE OR IGNORE reactions SET sender_jid = ? WHERE sender_jid = ?")
@@ -635,12 +690,14 @@ export class Archive {
     )
   }
 
-  saveTranscript(chatJid: string, id: string, transcript: string): void {
+  saveTranscript(chatJid: string, id: string, transcript: string, wasDeleted = false): void {
+    // A background conversion started before a revoke must never add text after it.
     this.sql.exec(
-      "UPDATE messages SET transcript = ? WHERE chat_jid = ? AND id = ?",
+      "UPDATE messages SET transcript = ? WHERE chat_jid = ? AND id = ? AND deleted = ?",
       transcript,
       chatJid,
       id,
+      wasDeleted ? 1 : 0,
     )
   }
 
@@ -655,7 +712,7 @@ export class Archive {
 
   saveDescription(chatJid: string, id: string, description: string): void {
     this.sql.exec(
-      "UPDATE messages SET description = ? WHERE chat_jid = ? AND id = ?",
+      "UPDATE messages SET description = ? WHERE chat_jid = ? AND id = ? AND deleted = 0",
       description,
       chatJid,
       id,
@@ -747,25 +804,87 @@ export class Archive {
     })
   }
 
-  // Lets a retried send return the first message instead of sending again.
-  rememberSend(requestKey: string, messageId: string): void {
-    this.sql.exec(
-      "INSERT OR REPLACE INTO sent (request_key, message_id, sent_at) VALUES (?, ?, ?)",
-      requestKey,
-      messageId,
-      Math.floor(Date.now() / 1000),
-    )
+  pruneReviews(now: number): void {
+    this.sql.exec("DELETE FROM assistant_reviews WHERE reviewed_at < ?", reviewStart(now))
   }
 
-  findSend(requestKey: string, withinSeconds: number): string | null {
+  // Record only messages returned by a successful MCP content read. Neither
+  // the REST API nor opening this history should create a review entry.
+  recordReviews(refs: readonly ReviewRef[], via: ReviewKind, now: number): void {
+    if (!refs.length) return
+    this.storage.transactionSync(() => {
+      for (const chunk of chunks(refs, 45)) {
+        this.sql.exec(
+          `INSERT INTO assistant_reviews (chat_jid,message_id,reviewed_at,via)
+            SELECT chat_jid,id,?,? FROM messages WHERE deleted = 0 AND
+            (chat_jid,id) IN (VALUES ${chunk.map(() => "(?,?)").join(",")})
+            ON CONFLICT(chat_jid,message_id) DO UPDATE SET reviewed_at = excluded.reviewed_at, via = excluded.via
+            WHERE excluded.reviewed_at >= reviewed_at`,
+          now,
+          via,
+          ...chunk.flatMap(({ chatJid, id }) => [chatJid, id]),
+        )
+      }
+      this.pruneReviews(now)
+      this.sql.exec(
+        `DELETE FROM assistant_reviews WHERE (chat_jid,message_id) IN (
+          SELECT chat_jid,message_id FROM assistant_reviews
+          ORDER BY reviewed_at DESC,chat_jid,message_id LIMIT -1 OFFSET ?
+        )`,
+        REVIEW_LIMIT,
+      )
+    })
+  }
+
+  lastReviewed(chatJid: string, id: string, now: number): number | null {
+    const row = this.sql
+      .exec<{ reviewed_at: number }>(
+        "SELECT reviewed_at FROM assistant_reviews WHERE chat_jid = ? AND message_id = ? AND reviewed_at >= ?",
+        chatJid,
+        id,
+        reviewStart(now),
+      )
+      .next()
+    return row.done ? null : row.value.reviewed_at
+  }
+
+  reviews(
+    query: { chatJid?: string; unreadOnly: boolean; limit: number; offset: number },
+    now: number,
+  ) {
+    const rows = this.sql
+      .exec<MessageRow & { reviewed_at: number; via: string; unread_count: number }>(
+        `SELECT ${MESSAGE_COLUMNS}, r.reviewed_at, r.via, c.unread_count
+       FROM assistant_reviews r JOIN messages m ON m.chat_jid=r.chat_jid AND m.id=r.message_id
+       JOIN chats c ON c.jid=m.chat_jid WHERE r.reviewed_at >= ? AND m.deleted=0
+         AND (? IS NULL OR r.chat_jid=?) AND (?=0 OR c.unread_count>0)
+       ORDER BY r.reviewed_at DESC, r.chat_jid, m.sent_at DESC, m.rowid DESC LIMIT ? OFFSET ?`,
+        reviewStart(now),
+        query.chatJid ?? null,
+        query.chatJid ?? null,
+        Number(query.unreadOnly),
+        query.limit,
+        query.offset,
+      )
+      .toArray()
+    return this.toMessages(rows).map((message, index) => ({
+      message,
+      via: rows[index]!.via,
+      reviewedAt: rows[index]!.reviewed_at,
+      unread: rows[index]!.unread_count,
+    }))
+  }
+
+  // Used by upgrade checks for the pre-2.5 receipt format.
+  findSend(requestKey: string, withinSeconds: number) {
     const first = this.sql
-      .exec<{ message_id: string }>(
-        "SELECT message_id FROM sent WHERE request_key = ? AND sent_at >= ?",
+      .exec<{ message_id: string; request_hash: string | null }>(
+        "SELECT message_id, request_hash FROM sent WHERE request_key = ? AND sent_at >= ?",
         requestKey,
         Math.floor(Date.now() / 1000) - withinSeconds,
       )
       .next()
-    return first.done ? null : first.value.message_id
+    return first.done ? null : first.value
   }
 
   listChats(query: ChatListQuery): ChatSummary[] {
@@ -780,12 +899,49 @@ export class Archive {
       this.sql
         .exec<ChatRow>(
           `SELECT ${CHAT_COLUMNS} FROM chats c WHERE ${filters.join(" AND ")}
-           ORDER BY c.pinned DESC, c.last_message_at DESC NULLS LAST LIMIT ? OFFSET ?`,
+           ORDER BY c.pinned DESC, c.last_message_at DESC NULLS LAST, c.jid LIMIT ? OFFSET ?`,
           query.limit,
           query.offset,
         )
         .toArray(),
     )
+  }
+
+  // Review candidates only. Do not surface a previous question when the actual
+  // last message was revoked, never synced, or tied with an outgoing message.
+  followUps(query: {
+    since: number
+    until: number
+    limit: number
+    offset: number
+    self: string | null
+    alreadyReadOnly: boolean
+  }): ChatSummary[] {
+    const rows = this.sql
+      .exec<ChatRow>(
+        `SELECT ${CHAT_COLUMNS} FROM chats c JOIN messages m ON m.rowid = (
+          SELECT rowid FROM messages WHERE chat_jid = c.jid
+          ORDER BY sent_at DESC, rowid DESC LIMIT 1
+        )
+        WHERE c.archived = 0 AND c.last_message_at BETWEEN ? AND ?
+          AND c.last_message_at = m.sent_at AND c.jid != ?
+          AND (c.jid LIKE '%@lid' OR c.jid LIKE '%@s.whatsapp.net')
+          AND (? = 0 OR c.unread_count = 0)
+          AND m.from_me = 0 AND m.deleted = 0 AND m.kind NOT IN ('pin','other','unavailable')
+          AND NOT EXISTS (
+            SELECT 1 FROM messages outgoing WHERE outgoing.chat_jid = c.jid
+            AND outgoing.sent_at = m.sent_at AND outgoing.from_me = 1
+          )
+        ORDER BY c.last_message_at, c.jid LIMIT ? OFFSET ?`,
+        query.since,
+        query.until,
+        query.self ?? "",
+        Number(query.alreadyReadOnly),
+        query.limit,
+        query.offset,
+      )
+      .toArray()
+    return this.chatSummaries(rows)
   }
 
   findChats(text: string, limit: number): Match<ChatSummary>[] {
@@ -833,10 +989,40 @@ export class Archive {
     })
   }
 
+  // WhatsApp timestamps only have second precision. Break ties by archive order.
+  // Clients hold only a chat-scoped message ID, never a SQLite row number.
+  private position(chatJid: string, id: string) {
+    const row = this.sql
+      .exec<{ sent_at: number; position: number }>(
+        "SELECT sent_at, rowid AS position FROM messages WHERE chat_jid = ? AND id = ?",
+        chatJid,
+        id,
+      )
+      .next()
+    return row.done ? null : row.value
+  }
+
+  latestMessageId(chatJid: string): string | null {
+    const row = this.sql
+      .exec<{ id: string }>(
+        "SELECT id FROM messages WHERE chat_jid = ? ORDER BY sent_at DESC, rowid DESC LIMIT 1",
+        chatJid,
+      )
+      .next()
+    return row.done ? null : row.value.id
+  }
+
   // The newest `limit` messages, oldest first.
   getMessages(query: MessageQuery): ArchivedMessage[] {
     const filters = ["m.chat_jid = ?"]
     const params: SqlStorageValue[] = [query.chatJid]
+    if (query.beforeId !== undefined) {
+      const anchor = this.position(query.chatJid, query.beforeId)
+      if (!anchor)
+        throw new Error("Message cursor missing from this chat. Restart with get_messages.")
+      filters.push("(m.sent_at, m.rowid) < (?, ?)")
+      params.push(anchor.sent_at, anchor.position)
+    }
     if (query.before !== undefined) {
       filters.push("m.sent_at < ?")
       params.push(query.before)
@@ -852,7 +1038,7 @@ export class Archive {
     const rows = this.sql
       .exec<MessageRow>(
         `SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE ${filters.join(" AND ")}
-         ORDER BY m.sent_at DESC LIMIT ?`,
+         ORDER BY m.sent_at DESC, m.rowid DESC LIMIT ?`,
         ...params,
         query.limit,
       )
@@ -861,28 +1047,22 @@ export class Archive {
   }
 
   getMessageContext(chatJid: string, id: string, around: number): ArchivedMessage[] {
-    const anchor = this.sql
-      .exec<{ sent_at: number }>(
-        "SELECT sent_at FROM messages WHERE chat_jid = ? AND id = ?",
-        chatJid,
-        id,
-      )
-      .next()
-    if (anchor.done) return []
-    const at = anchor.value.sent_at
-    const select = (where: string, order: "ASC" | "DESC") =>
+    const anchor = this.position(chatJid, id)
+    if (!anchor) return []
+    const select = (order: "ASC" | "DESC") =>
       this.sql
         .exec<MessageRow>(
-          `SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.chat_jid = ? AND ${where}
-           ORDER BY m.sent_at ${order} LIMIT ?`,
+          `SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.chat_jid = ?
+           AND (m.sent_at, m.rowid) ${order === "DESC" ? "<" : ">"} (?, ?)
+           ORDER BY m.sent_at ${order}, m.rowid ${order} LIMIT ?`,
           chatJid,
-          at,
-          id,
+          anchor.sent_at,
+          anchor.position,
           around,
         )
         .toArray()
-    const before = select("m.sent_at <= ? AND m.id != ?", "DESC").toReversed()
-    const after = select("m.sent_at >= ? AND m.id != ?", "ASC")
+    const before = select("DESC").toReversed()
+    const after = select("ASC")
     const self = this.sql
       .exec<MessageRow>(
         `SELECT ${MESSAGE_COLUMNS} FROM messages m WHERE m.chat_jid = ? AND m.id = ?`,
@@ -902,6 +1082,13 @@ export class Archive {
       )
       .toArray()
     return this.toMessages(rows)[0] ?? null
+  }
+
+  // Cheap recheck after an asynchronous download or conversion.
+  hasActiveMessage(chatJid: string, id: string): boolean {
+    return !this.sql
+      .exec("SELECT 1 FROM messages WHERE chat_jid = ? AND id = ? AND deleted = 0", chatJid, id)
+      .next().done
   }
 
   getRaw(chatJid: string, id: string): Uint8Array | null {
@@ -940,9 +1127,10 @@ export class Archive {
       .exec<MessageRow & { snippet: string }>(
         `SELECT ${MESSAGE_COLUMNS}, snippet(messages_fts, -1, '[', ']', '…', 16) AS snippet
          FROM messages_fts JOIN messages m ON m.rowid = messages_fts.rowid
-         WHERE ${filters.join(" AND ")} ORDER BY rank LIMIT ?`,
+         WHERE ${filters.join(" AND ")} ORDER BY rank, m.sent_at DESC, m.rowid DESC LIMIT ? OFFSET ?`,
         ...params,
         query.limit,
+        query.offset ?? 0,
       )
       .toArray()
     return this.toMessages(rows).map((message, index) => ({
@@ -974,7 +1162,7 @@ export class Archive {
   oldestMessage(chatJid: string): { id: string; sentAt: number } | null {
     const first = this.sql
       .exec<{ id: string; sent_at: number }>(
-        "SELECT id, sent_at FROM messages WHERE chat_jid = ? ORDER BY sent_at ASC LIMIT 1",
+        "SELECT id, sent_at FROM messages WHERE chat_jid = ? ORDER BY sent_at ASC, rowid ASC LIMIT 1",
         chatJid,
       )
       .next()
@@ -984,7 +1172,7 @@ export class Archive {
   latestIncoming(chatJid: string, limit: number): { id: string }[] {
     return this.sql
       .exec<{ id: string }>(
-        "SELECT id FROM messages WHERE chat_jid = ? AND from_me = 0 ORDER BY sent_at DESC LIMIT ?",
+        "SELECT id FROM messages WHERE chat_jid = ? AND from_me = 0 ORDER BY sent_at DESC, rowid DESC LIMIT ?",
         chatJid,
         limit,
       )
@@ -993,7 +1181,18 @@ export class Archive {
 
   clear(): void {
     this.storage.transactionSync(() => {
-      for (const table of ["messages", "reactions", "chats", "names", "phone_lids", "sent"]) {
+      for (const table of [
+        "operations_daily",
+        "send_keys",
+        "send_attempts",
+        "assistant_reviews",
+        "messages",
+        "reactions",
+        "chats",
+        "names",
+        "phone_lids",
+        "sent",
+      ]) {
         this.sql.exec(`DELETE FROM ${table}`)
       }
     })

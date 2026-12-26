@@ -45,6 +45,7 @@ export function signInPage(options: {
       <p class="lead">${say(lang, "signInLead", { account: accountId })}</p>
       <form method="post" action="/accounts/${accountId}/login" class="form">
         <input type="hidden" name="next" value="${escapeHtml(next)}">
+        <input type="hidden" name="username" autocomplete="username" value="${accountId}">
         <label for="secret">${say(lang, "password")}</label>
         <input id="secret" name="secret" type="password" autocomplete="current-password" required autofocus>
         ${error ? `<p class="detail" role="alert">${say(lang, error)}</p>` : ""}
@@ -61,6 +62,7 @@ export function consentPage(options: {
   accountId: string
   details: ConsentDescription
   handle: string
+  canManageHooks: boolean
 }): string {
   const { lang, accountId, details, handle } = options
   const origin = details.clientDomain
@@ -79,6 +81,12 @@ export function consentPage(options: {
       <p class="note">${origin} ${say(lang, "sendsTo", { host: details.redirectHost })}</p>
       ${details.redirectIsLoopback ? `<p class="detail">${say(lang, "loopback")}</p>` : ""}
       <form method="post" class="form">
+        <fieldset class="access-options">
+          <legend>${say(lang, "permission")}</legend>
+          <label><input type="radio" name="access" value="review" checked><span><strong>${say(lang, "reviewOnly")}</strong>${say(lang, "reviewNote")}</span></label>
+          <label><input type="radio" name="access" value="standard"><span><strong>${say(lang, "standard")}</strong>${say(lang, "standardNote")}</span></label>
+          ${options.canManageHooks ? `<label><input type="radio" name="access" value="manage"><span><strong>${say(lang, "manage")}</strong>${say(lang, "hooks")}</span></label>` : ""}
+        </fieldset>
         <input type="hidden" name="handle" value="${escapeHtml(handle)}">
         <div class="actions">
           <button class="primary" name="decision" value="approve" type="submit">${say(lang, "allow")}</button>

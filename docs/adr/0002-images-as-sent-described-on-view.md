@@ -1,5 +1,7 @@
 # 0002. Show images as WhatsApp sent them, and describe them on the first view
 
+> The fork at 2.7 supersedes the first-view policy. A small original image needs no inference. Request `view_media` with `mode: "text"` for a searchable description. See [media handling](../tools.md#media). The original decision follows.
+
 ## Context
 
 A read showed an image only by its caption and size. When someone forwarded a Pix receipt, the assistant saw `{ "kind": "image", "media": { "bytes": 110626 } }` and nothing about the amount or who was paid.

@@ -1,15 +1,22 @@
 // What every page shares: the style, the header with the source link and the credit.
 import { type Lang, LOCALE, TEXT } from "./text"
 
-const REPOSITORY_URL = "https://github.com/felipeadeildo/whatsapp-mcp"
+const REPOSITORY_URL = "https://github.com/Leundai/whatsapp-mcp"
 
 const GITHUB_MARK = `<svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>`
 
 const ADEILDO_DEV = "https://adeildo.dev"
-const CAT = `${ADEILDO_DEV}/assets/images/cat.svg`
-const FAVICON = `${ADEILDO_DEV}/assets/images/favicon.svg`
+// Sign-in and inbox pages load without contacting third-party asset hosts.
+const FAVICON =
+  "data:image/svg+xml," +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><path fill="#3cc488" d="M3 7a4 4 0 0 1 4-4h18a4 4 0 0 1 4 4v14a4 4 0 0 1-4 4H13l-8 5v-6a4 4 0 0 1-2-3Z"/><path fill="none" stroke="#0a1512" stroke-width="3" d="M9 11h14M9 17h10"/></svg>',
+  )
 
 const STYLE = `
+summary { cursor:pointer; margin-top:1.25rem; font-weight:600; }
+summary:focus-visible { outline: 2px solid var(--signal); outline-offset: 4px; }
+
 :root {
   --paper: #0a1512;
   --surface: #11201b;
@@ -277,6 +284,12 @@ button:disabled { cursor: progress; opacity: 0.7; }
 .hook-form .check-row.wide { margin-top: 1rem; }
 .form { margin-top: 1.5rem; }
 .form label { display: block; margin-bottom: 0.4rem; font-weight: 600; }
+.access-options {border:0; padding:0; margin:0; min-width:0}
+.access-options legend {font-weight:650; margin-bottom:.7rem}
+.form .access-options label {display:flex; align-items:flex-start; gap:.75rem; cursor:pointer; padding:.85rem; border-radius:.75rem; border:1px solid var(--line); font-weight:400; color:var(--muted); font-size:.94rem}
+.access-options label:has(input:checked) {border-color:var(--signal); background:var(--surface)}
+.access-options input {margin:.24rem 0 0; accent-color:var(--signal); flex-shrink:0}
+.access-options strong {display:block; color:var(--ink); margin-bottom:.2rem}
 .form input[type="password"] {
   width: 100%;
   padding: 0.75rem 0.85rem;
@@ -303,7 +316,78 @@ button:disabled { cursor: progress; opacity: 0.7; }
 }
 .credit a:hover { color: var(--ink); }
 .credit a:focus-visible { outline: 3px solid var(--signal); outline-offset: 3px; }
-.credit img { display: block; }
+body[data-paired="yes"] .hero {grid-template-columns: minmax(0,1fr) auto; gap:1.4rem}
+body[data-paired="yes"] .hero .viewfinder {width:6rem}
+body[data-paired="yes"] .glyph {width:3rem}
+body[data-paired="yes"] .actions:has(#link[hidden]) {display:none}
+body[data-paired="yes"] .connect, #diagnostics {margin-top:2rem;padding-top:1.5rem}
+.checks-summary {display:grid; grid-template-columns:repeat(3,1fr); gap:1rem; padding:1.15rem; background:var(--surface); border-radius:.85rem}
+.checks-summary dt,.prompt p,.activity-item {color:var(--muted);font-size:.93rem}
+.checks-summary dd {margin:.25rem 0 0;font-weight:600;font-variant-numeric:tabular-nums}
+#activity {padding:0}
+#diagnostics .waiting,.warning,#usage[data-high="true"] #budget {color:var(--wait)}
+.warning {font-size:.94rem;border-inline-start:3px solid currentColor;padding-inline-start:.75rem}
+#budget {display:inline-block;margin-inline-start:.35rem;font-weight:500;font-size:.91rem;color:var(--signal);font-variant-numeric:tabular-nums}
+.usage-grid,.ops-counts {display:grid;gap:1rem;grid-template-columns:repeat(2,minmax(0,1fr));font-variant-numeric:tabular-nums}
+.usage-grid {margin-top:.8rem;border-radius:.85rem;background:var(--surface);padding:1.15rem;gap:1.6rem}
+.usage-grid label {display:block;font-weight:600}
+.usage-grid progress {display:block;width:100%;height:.7rem;margin:.65rem 0 .3rem;accent-color:var(--signal)}
+#usage[data-high="true"] #ai-meter {accent-color:var(--wait)}
+.usage-grid .note,#metrics .note {margin-top:.4rem}
+.ops-counts {grid-template-columns:repeat(4,minmax(0,1fr));gap:.8rem}
+.ops-counts dt {font-size:.86rem;color:var(--muted);overflow-wrap:anywhere}
+.ops-counts dd {margin:0;font-weight:600}
+#ops-totals .ops-counts {background:var(--surface);border-radius:.85rem;padding:1.15rem}
+#ops-totals dd {font-size:1.28rem}
+#ops-days {padding:0;list-style:none}
+#ops-days li {border-top:1px solid var(--line)}
+#ops-days summary {margin-top:0;padding:.8rem 0;min-height:44px}
+#ops-days summary span {display:inline-block;margin-inline-start:1rem;color:var(--muted);font-weight:400;font-size:.9rem}
+#ops-days time {color:var(--signal);font-size:.9rem;font-weight:600}
+#ops-days .ops-counts {margin:0 0 .85rem;gap:.5rem}
+#by-day summary {font-size:.94rem}
+@media(max-width:42rem) {
+  #budget {display:block;margin-inline-start:1.15rem}
+  .usage-grid {grid-template-columns:1fr;gap:1.1rem}
+  .ops-counts {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+.review-meta {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.5rem}
+.review-meta h2 {margin:0}
+.review-meta button {font-size:.88rem;min-height:44px;padding:.5rem 1rem}
+.review-controls {margin-top:1rem}
+#review-rows,#check-rows {padding:0;list-style:none}
+#checks {border-inline-start:3px solid var(--alert);padding-inline-start:1rem;margin-block:1rem}
+#checks summary {color:var(--alert)}
+#check-rows button {margin-top:.4rem}
+.review-item {padding:.9rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.review-item .review-meta span,.review-time {font-size:.86rem;font-variant-numeric:tabular-nums}
+.review-preview {margin:.45rem 0;unicode-bidi:plaintext}
+.review-time {margin:0;color:var(--muted)}
+#report {margin-top:.8rem}
+.activity-item {display:grid; grid-template-columns:2fr 1fr 1fr 1fr 1fr; gap:.5rem; padding:.6rem 0; border-bottom:1px solid var(--line); font-variant-numeric:tabular-nums}
+.activity-item code {overflow-wrap:anywhere}
+.success,.feedback {color:var(--signal)}
+.failure {color:var(--alert)}
+.feedback {white-space:pre-wrap; overflow-wrap:anywhere; font-size:.85rem}
+.feedback:empty {display:none}
+.prompt {display:flex; justify-content:space-between; align-items:center; gap:1.2rem; padding:1rem 0; border-top:1px solid var(--line)}
+.prompt p {margin:.2rem 0 0; max-width:62ch}
+.prompt button {padding:.7rem 1rem; min-height:44px}
+#connect > .note {margin-top:1rem}
+@media (max-width: 42rem) {
+  body[data-paired="yes"] .hero {display:block;margin-top:2rem}
+  body[data-paired="yes"] .viewfinder[data-mode="done"] {display:none}
+  .checks-summary {grid-template-columns:1fr;gap:.6rem}
+  .checks-summary div {display:flex;align-items:baseline;justify-content:space-between;gap:1rem}
+  .checks-summary dd {text-align:right}
+  .activity-item {grid-template-columns:1fr 1fr}
+  .activity-item code:first-child {grid-column:1/-1}
+  .prompt {flex-direction:column;align-items:start;gap:.6rem}
+}
+@media (prefers-reduced-motion:no-preference){
+  button {transition:scale .12s ease-out,background-color .12s ease-out}
+  button:active:not(:disabled){scale:.96}
+}
 [hidden] { display: none !important; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -329,7 +413,7 @@ export function page(options: {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="referrer" content="no-referrer">
+<meta name="referrer" content="same-origin">
 <meta name="theme-color" content="#0a1512">
 <link rel="icon" href="${FAVICON}">
 <title>whatsapp-mcp / ${escapeHtml(title)}</title>
@@ -338,12 +422,12 @@ export function page(options: {
 <body ${bodyAttributes}>
 <main>
   <header class="top">
-    <div class="brand" translate="no"><strong>whatsapp-mcp</strong>${account}</div>
-    <a class="source" href="${REPOSITORY_URL}" target="_blank" rel="noopener noreferrer">${GITHUB_MARK}<span translate="no">felipeadeildo/whatsapp-mcp</span></a>
+    <div class="brand" translate="no"><strong>WhatsApp MCP</strong>${account}</div>
+    <a class="source" href="${REPOSITORY_URL}" target="_blank" rel="noopener noreferrer">${GITHUB_MARK}<span translate="no">whatsapp-mcp</span></a>
   </header>
   ${main}
   <footer class="credit">
-    <a href="${ADEILDO_DEV}" target="_blank" rel="noopener noreferrer"><img src="${CAT}" width="28" height="28" alt="" referrerpolicy="no-referrer" loading="lazy"><span>${TEXT[lang].credit} <strong translate="no">adeildo.dev</strong></span></a>
+    <a href="${ADEILDO_DEV}" target="_blank" rel="noopener noreferrer"><span>${TEXT[lang].credit} <strong translate="no">adeildo.dev</strong></span></a>
   </footer>
 </main>
 ${scripts}

@@ -29,6 +29,9 @@ export type ErrorCode =
   | "no_media"
   | "media_too_large"
   | "not_connected"
+  | "chat_changed"
+  | "idempotency_conflict"
+  | "send_unknown"
   | "whatsapp_error"
   | "internal"
 
@@ -40,6 +43,7 @@ export class RequestError extends Error {
     readonly status: number,
     readonly code: ErrorCode,
     message: string,
+    readonly sendReference?: string,
   ) {
     super(message)
   }

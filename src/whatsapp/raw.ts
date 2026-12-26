@@ -58,10 +58,21 @@ export function mediaOf(message: WAMessage): MediaContent | null {
   const found = content ? mediaFieldsOf(content) : null
   if (!found) return null
   const [type, fields] = found
-  const wrapper = outer?.ephemeralMessage?.message ?? outer
-  const wrappedViewOnce = Boolean(
-    wrapper?.viewOnceMessage ?? wrapper?.viewOnceMessageV2 ?? wrapper?.viewOnceMessageV2Extension,
+  let wrapper = outer
+  let wrappedViewOnce = Boolean(
+    message.key && "isViewOnce" in message.key && message.key.isViewOnce,
   )
+  while (wrapper && wrapper !== content) {
+    if (
+      wrapper.viewOnceMessage ||
+      wrapper.viewOnceMessageV2 ||
+      wrapper.viewOnceMessageV2Extension
+    ) {
+      wrappedViewOnce = true
+      break
+    }
+    wrapper = (wrapper.ephemeralMessage ?? wrapper.documentWithCaptionMessage)?.message
+  }
   const thumbnail = fields.jpegThumbnail
   return {
     type,

@@ -74,7 +74,7 @@ const transcribeVoice = z
 
 export const WebhookCreate = z.object({
   url,
-  events: events.default(["*"]),
+  events: events.default(["account.connection"]),
   chats: chats.default(null),
   chat_types: chatTypes.default(["direct", "group"]),
   headers: headers.default({}),

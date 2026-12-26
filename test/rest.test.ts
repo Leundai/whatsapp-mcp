@@ -22,7 +22,17 @@ function fakeAccount(overrides: Partial<ApiAccount> = {}) {
       name: "Bob",
       state: "open",
     }),
-    send: record("send", Promise.resolve({ chatJid: GROUP, id: "SENT", deduplicated: false })),
+    send: record(
+      "send",
+      Promise.resolve({
+        chatJid: GROUP,
+        id: "SENT",
+        deduplicated: false,
+        status: "sent" as const,
+        send_reference: "reference",
+      }),
+    ),
+    sendStatus: record("sendStatus", Promise.resolve({ status: "not_found" })),
     editMessage: record("editMessage", Promise.resolve(GROUP)),
     deleteMessage: record("deleteMessage", Promise.resolve()),
     readMessage: record(
@@ -112,12 +122,70 @@ describe("REST API", () => {
       reply_to: "Q",
     })
     expect(response.status).toBe(201)
-    expect(await jsonOf(response)).toEqual({ chat_jid: GROUP, id: "SENT", deduplicated: false })
+    expect(await jsonOf(response)).toEqual({
+      chat_jid: GROUP,
+      id: "SENT",
+      deduplicated: false,
+      status: "sent",
+      send_reference: "reference",
+    })
     expect(argsOf(calls, "send")[0]).toMatchObject({
       to: GROUP,
       mentions: ["+5511999999999"],
       replyTo: "Q",
     })
+  })
+
+  test("legacy scripts and header keys use the same draft and retry guards", async () => {
+    const { account, calls } = fakeAccount()
+    const req = new Request("https://account/send", {
+      method: "POST",
+      headers: { "Idempotency-Key": "one" },
+      body: JSON.stringify({
+        to: GROUP,
+        text: "draft",
+        expectedLatestId: "A",
+        replyTo: "B",
+        idempotencyKey: "one",
+      }),
+    })
+    const response = await handleApi(req, account)
+    expect(response.status).toBe(200)
+    expect(await jsonOf(response)).toMatchObject({ chatJid: GROUP, id: "SENT" })
+    expect(argsOf(calls, "send")[0]).toMatchObject({
+      idempotencyKey: "one",
+      expectedLatestId: "A",
+      replyTo: "B",
+    })
+  })
+
+  test("conflicting aliases and headers never reach send", async () => {
+    const { account, calls } = fakeAccount()
+    for (const conflict of [
+      { idempotency_key: "other" },
+      { expectedLatestId: "A", expected_latest_id: "B" },
+      { replyTo: "a", reply_to: "b" },
+    ]) {
+      const response = await handleApi(
+        new Request("https://account/messages", {
+          method: "POST",
+          headers: { "Idempotency-Key": "one" },
+          body: JSON.stringify({ to: GROUP, text: "draft", ...conflict }),
+        }),
+        account,
+      )
+      expect(response.status).toBe(400)
+    }
+    expect(calls).toHaveLength(0)
+  })
+
+  test("checking a send is a lookup without a message write", async () => {
+    const { account, calls } = fakeAccount()
+    const response = await call(account, "POST", "/messages/status", { idempotency_key: "a" })
+    expect(await jsonOf(response)).toEqual({ status: "not_found" })
+    expect(calls).toEqual([{ method: "sendStatus", args: [{ idempotency_key: "a" }] }])
+    expect((await call(account, "GET", "/messages/status")).status).toBe(405)
+    expect((await call(account, "POST", "/messages/status", {})).status).toBe(400)
   })
 
   test("edits a message under an encoded JID", async () => {

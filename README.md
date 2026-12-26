@@ -1,208 +1,62 @@
-<div align="center">
+# WhatsApp MCP
 
-# whatsapp-mcp
+Connect a remote MCP client to your own WhatsApp archive on Cloudflare. Catch up on unread chats, find receipts, transcribe a voice note or draft a reply. **New OAuth connections start in Review only.** Your assistant can read private content, but it cannot send messages or mark chats as read in this mode.
 
-**Give your AI agents your WhatsApp.**
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/Leundai/whatsapp-mcp)
 
-[![MCP server](https://img.shields.io/badge/MCP-server-3cc488?style=flat-square)](https://modelcontextprotocol.io) [![Runs on Cloudflare Workers](https://img.shields.io/badge/runs_on-Cloudflare_Workers-f38020?style=flat-square&logo=cloudflare&logoColor=white)](https://developers.cloudflare.com/durable-objects/) [![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-8ba69d?style=flat-square)](LICENSE)
+[Agent instructions](AGENTS.md) · [Cloudflare MCP](docs/cloudflare-mcp.md) · [Terminal setup](docs/setup.md#install-from-a-terminal) · [Tools](docs/tools.md) · [Costs](docs/costs.md)
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/felipeadeildo/whatsapp-mcp)
+## Ask an agent to set it up
 
-<br>
+Copy this into an agent with Cloudflare MCP, a browser or a terminal.
 
-<img src="docs/pairing.png" alt="Pairing page with a QR code inside a camera viewfinder and the three steps to link a device" width="820">
-
-</div>
-
-whatsapp-mcp lets an AI assistant like Claude read, search and send your WhatsApp messages. It links to your account as a device, the way [WhatsApp Web](https://faq.whatsapp.com/1317564962315842) does, and keeps a searchable archive of your chats in your own [Cloudflare](https://www.cloudflare.com) account. It speaks [MCP](https://modelcontextprotocol.io/introduction), so it works with Claude, ChatGPT, Claude Code, Cursor and other MCP clients.
-
-<div align="center">
-<img src="docs/use-cases.svg" alt="Three examples. You ask what Marina said about the trip, the assistant calls find_people and search_messages, and you get her message. You ask which chats are unread since yesterday, it calls list_chats, and you get Family, Book club and Marina with their counts. You ask it to tell the family group you'll be late, it calls find_chats and send_message, and the message is delivered once." width="820">
-</div>
-
-## Get started
-
-You need a [Cloudflare account](https://dash.cloudflare.com/sign-up) on Workers Paid, a [GitHub account](https://github.com/signup) and your phone.
-
-1. Click **Deploy to Cloudflare** above. Cloudflare copies this project to your GitHub and puts it online at `https://whatsapp-mcp.<your-name>.workers.dev`. When it asks for `SECRET`, give it a password of at least 16 characters, like the output of `openssl rand -hex 32`. Anyone who has it can read and send your messages.
-2. Open `https://whatsapp-mcp.<your-name>.workers.dev/accounts/personal`, sign in with `SECRET` and select **Link WhatsApp**. On your phone, go to **Settings → Linked devices → Link a device** and scan the code. `personal` is a name you choose, and each name is a separate WhatsApp account.
-3. Add `https://whatsapp-mcp.<your-name>.workers.dev/accounts/personal/mcp` as a custom connector in Claude or ChatGPT, or as a remote MCP server in any other client. It opens your server in the browser, where you sign in with `SECRET` and select **Allow**.
-
-In Claude Code and [pi](https://pi.dev):
-
-```sh
-claude mcp add --transport http whatsapp https://whatsapp-mcp.<your-name>.workers.dev/accounts/personal/mcp
-pi mcp add whatsapp --url https://whatsapp-mcp.<your-name>.workers.dev/accounts/personal/mcp && pi mcp login whatsapp
+```text
+Help me install https://github.com/Leundai/whatsapp-mcp following AGENTS.md.
+Use Cloudflare MCP if available. Start with read-only checks. Use a fresh
+Worker and leave existing deployments alone. Confirm the account and costs
+with me before creating resources. Use OAuth and Review only. Leave webhooks off.
+I'll enter credentials and scan the QR code privately. Give me my dashboard
+and MCP URLs. Verify with get_diagnostics only. Don't open chats or send.
 ```
 
-Clients that can set a header can skip the browser and send `Authorization: Bearer <SECRET>`. Scripts and bots can use the same header with the [REST API](#rest-api).
+## Set it up yourself
 
-<div align="center">
-<img src="docs/linked.png" alt="Pairing page after linking, with the archive size and the MCP endpoint ready to copy" width="820">
-</div>
+Have your phone, GitHub account and a Cloudflare account ready. This guide uses [Workers Paid](https://developers.cloudflare.com/workers/platform/pricing/), starting at **US$5 per account per month**. [Usage can add charges](docs/costs.md). To try it without a cloud account or phone, [run the local demo checks](docs/setup.md#try-it-locally).
 
-## What your assistant can do
+1. **Deploy.** Click [Deploy to Cloudflare](https://deploy.workers.cloudflare.com/?url=https://github.com/Leundai/whatsapp-mcp). Choose a new Worker name and a private repository. Save a unique password of at least 16 characters in your password manager and enter it in Cloudflare's `SECRET` field. Leave the other defaults in place.
+2. **Link your phone.** Open your new Worker URL. It opens `/accounts/personal`. Sign in, select **Link WhatsApp** and use **Linked devices → Link a device** on your phone to scan the code. Keep the password and QR out of chat.
+3. **Connect your assistant.** Copy **MCP endpoint** from the dashboard. Add it as a remote Streamable HTTP server with OAuth in a compatible client. Check the app and destination in the browser and select **Review only**. [Detailed instructions and troubleshooting](docs/setup.md#connect-your-assistant).
+4. **Verify privately.** Ask the assistant to run the following check. Expect `access: review`, `linked: true` and `read_receipts: false`. Standby is normal between sync visits.
 
-| Tool                  | What it does                                                    |
-| --------------------- | --------------------------------------------------------------- |
-| `get_status`          | Connection state and how much of your history is saved          |
-| `list_chats`          | Chats in the order your phone shows them, with unread counts    |
-| `find_chats`          | Chats by any name or phone number                               |
-| `find_people`         | People by any name or phone, including group members            |
-| `get_messages`        | A chat's messages, with voice messages transcribed              |
-| `get_message_context` | A message and the conversation around it                        |
-| `view_media`          | Shows an image, a video's preview or a voice message's text     |
-| `search_messages`     | Search all chats by words, including transcribed voice messages |
-| `send_message`        | Sends text, as a reply or with mentions, never twice on retries |
-| `react_to_message`    | Adds or removes a reaction                                      |
-| `edit_message`        | Edits a message you sent                                        |
-| `delete_message`      | Deletes a message for everyone                                  |
-| `mark_as_read`        | Marks a chat as read                                            |
-| `save_contact`        | Saves or renames someone in your address book, on every device  |
-| `remove_contact`      | Removes someone from your address book, on every device         |
-| `load_older_messages` | Asks your phone for older history                               |
-| `check_numbers`       | Which phone numbers have WhatsApp                               |
-| `get_group_info`      | A group's details and members                                   |
-| `get_profile`         | Someone's name, About text and picture                          |
+> Run only get_diagnostics. Report my access, link and sync state. Don't read chats, send messages or change anything.
 
-Tools that send or change something say so, and most assistants ask you before using them. Six more tools manage [webhooks](#webhooks): `list_webhooks`, `get_webhook`, `create_webhook`, `update_webhook`, `delete_webhook` and `test_webhook`.
+<details>
+<summary>Preview the permission screen with an example client</summary>
 
-## Webhooks
+![Example OAuth screen showing Review only selected and Read and write available separately](docs/review-only.png)
 
-The server can POST every new message to your own URL as it arrives, for an n8n flow, a bot or an agent that answers on its own. Add one on the pairing page, ask your assistant, or call the API:
+</details>
 
-```sh
-curl -X POST https://whatsapp-mcp.<your-name>.workers.dev/accounts/personal/webhooks \
-  -H "Authorization: Bearer $SECRET" \
-  -d '{"url": "https://example.com/whatsapp", "events": ["message.received"]}'
-```
+## What to try next
 
-The answer has the webhook's `id` and its signing `secret`, shown only this once. Each event arrives as its own request:
+| Ask your assistant                                        | What happens                                                                                             |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| “Summarize unread questions and leave them unread.”       | A brief includes short previews and sync status.                                                         |
+| “Which direct chats might need a reply?”                  | Follow-ups include chats you already opened. You decide which still need attention.                      |
+| “What did my assistant look at?”                          | A separate review history shows messages returned to assistants.                                         |
+| “What did that voice note say?”                           | Opening one note returns text or a clear transcription status, including in clients that drop audio.     |
+| “Read this invoice and draft a reply. Wait for approval.” | The connector can return images and PDFs, with text extraction on request. Drafts stay in the assistant. |
 
-```json
-{
-  "id": "evt_6f1c0e2a9b8d4c3e8a7f5d1b2c3e4f50",
-  "type": "message.received",
-  "account": "personal",
-  "created_at": "2026-11-18T15:03:12.481Z",
-  "data": {
-    "chat": { "jid": "120363041234567890@g.us", "name": "Family", "type": "group" },
-    "message": {
-      "id": "3EB0C4F1A2B3C4D5E6F7",
-      "sent_at": "2026-11-18T15:03:11.000Z",
-      "from_me": false,
-      "sender": { "jid": "182736455463@lid", "name": "Marina", "phone": "+5511987654321" },
-      "kind": "text",
-      "text": "I'll be there at 7",
-      "reply_to": null
-    }
-  }
-}
-```
+Sending requires a separate **Read and write** grant. [Duplicate protection and send status](docs/tools.md#sending) help after timeouts. Optional [webhooks](docs/tools.md#webhooks) send events to a destination you control. Browsing and search work without them.
 
-The message, shortened here, has every field that `get_messages` shows, with `null` for the empty ones. The events are `message.received`, `message.sent`, `message.edited`, `message.deleted`, `message.reaction` and `account.connection`, which says when the number links, unlinks or is refused. A webhook can be limited to some events, to some chats (`chats`), to direct chats or groups (`chat_types`), send up to five fixed headers like `Authorization` (`headers`), and wait for voice messages to be transcribed (`transcribe_voice`).
+## Before you link
 
-Requests are signed with [Standard Webhooks](https://www.standardwebhooks.com), so any of its libraries verifies them with the secret. A receiver that fails gets the event again after 5 seconds, then over about a day; `webhook-id` stays the same, so drop repeats by it. A receiver that answers `410 Gone`, or fails for three days, is paused.
+This is an independent, unofficial linked-device integration. It uses [Baileyrs](https://www.npmjs.com/package/@oxidezap/baileyrs). WhatsApp can change or revoke linked-device access. Use an account you are authorized to manage.
 
-| Method and path under `/accounts/personal` | What it does                                                 |
-| ------------------------------------------ | ------------------------------------------------------------ |
-| `GET /webhooks`                            | Lists webhooks with their status and pending deliveries      |
-| `POST /webhooks`                           | Adds one and returns its secret                              |
-| `GET /webhooks/:id`                        | One webhook and its last 50 deliveries                       |
-| `PATCH /webhooks/:id`                      | Changes it; `enabled` pauses or resumes, `rotate_secret` too |
-| `DELETE /webhooks/:id`                     | Deletes it and what it had pending                           |
-| `POST /webhooks/:id/test`                  | Sends a `webhook.test` event now and reports how it went     |
+The Worker stores linked-device credentials and searchable history in your Cloudflare account. Authorized clients receive the data they request. Optional conversions can send content to Workers AI. Unlinking keeps the archive. Read the [privacy and security guide](SECURITY.md) before connecting an assistant or sharing logs.
 
-A webhook copies every later message out of your account, so an assistant should create one only when you ask. The tools make clients ask you first, and `WEBHOOK_TOOLS` can turn them down to `read` or `off`. [ADR 0004](docs/adr/0004-webhooks-from-a-queue-in-the-archive.md) explains how delivery works.
+## Project
 
-## REST API
+Independent fork of [felipeadeildo/whatsapp-mcp](https://github.com/felipeadeildo/whatsapp-mcp) based on [v1.4.0](https://github.com/felipeadeildo/whatsapp-mcp/commit/5bc34ea57277a449ab626fa7b5b67ad7bd56b474). Modified on 2026-12-26. This fork adds guided deployment, permissions for each app, review history, paging, media fallbacks, send recovery and usage diagnostics. The dashboard supports English, Spanish and Portuguese.
 
-Want a bot in your group chat? It gets every message through a [webhook](#webhooks) and answers through these routes, with `Authorization: Bearer <SECRET>`. Anywhere a route takes a chat or a person, a phone number works as well as a JID.
-
-| Under `/accounts/personal`         | What it does                                                             |
-| ---------------------------------- | ------------------------------------------------------------------------ |
-| `GET /me`                          | The linked number, by phone and by LID                                   |
-| `POST /messages`                   | Sends `text` `to` a chat, with `reply_to`, `mentions`, `idempotency_key` |
-| `GET /messages/:chat/:id`          | One message                                                              |
-| `PATCH /messages/:chat/:id`        | Edits your `text`, with `mentions`, up to 15 minutes after sending       |
-| `DELETE /messages/:chat/:id`       | Deletes your message for everyone                                        |
-| `POST /messages/:chat/:id/read`    | Marks one received message as read                                       |
-| `PUT /messages/:chat/:id/reaction` | Reacts with `emoji`; an empty one takes your reaction away               |
-| `GET /messages/:chat/:id/media`    | The file a message carries: a photo, video, voice note or document       |
-| `GET /chats`                       | Chats, filtered by `type=group` or `direct`                              |
-| `GET /chats/:chat/messages`        | Messages between `since` and `until`                                     |
-| `POST /chats/:chat/presence`       | Shows `typing` or `recording` for about 25 seconds                       |
-| `POST /chats/:chat/read`           | Marks the chat as read                                                   |
-| `GET /groups/:jid`                 | A group and its members, with their phone numbers                        |
-
-Each webhook message says whether it mentions you (`mentions_me`) or replies to you (`reply_to_me`), so your bot knows when to answer. To mention someone back, list their number in `mentions` and write `@<number>` in the text, and the server makes it a link in any group. An edit keeps the original's mentions that its text still writes, and `mentions` adds others. Errors come as `{"error", "code"}`, and [ADR 0005](docs/adr/0005-rest-api-for-bots.md) explains the choices.
-
-## How it works
-
-```mermaid
-flowchart LR
-  agent["AI assistant"] -- "MCP + OAuth" --> worker["Worker"]
-  worker -- "RPC" --> account
-  subgraph account["Durable Object, one per WhatsApp account"]
-    socket["WhatsApp session<br/>whatsapp-rust in WASM"]
-    archive[("SQLite archive<br/>full-text search")]
-    socket --> archive
-  end
-  socket <-- "WebSocket" --> whatsapp["WhatsApp"]
-  account -- "voice messages, images" --> ai["Workers AI<br/>speech to text, vision"]
-```
-
-Each account lives in its own [Durable Object](https://developers.cloudflare.com/durable-objects/), a small server with its own SQLite database. Inside it runs [baileyrs](https://github.com/oxidezap/baileyrs), a WhatsApp client built on [whatsapp-rust](https://github.com/oxidezap/whatsapp-rust). It connects to WhatsApp every 5 minutes to fetch new messages, and whenever your assistant needs it ([ADR 0006](docs/adr/0006-socket-open-only-while-something-needs-it.md)).
-
-Your phone sends your recent history when you link, and the archive keeps every message after that, even the ones deleted for everyone, marked as deleted. If WhatsApp unlinks the device, link the same number again and the archive picks up where it stopped. Only **Erase the archive** on the pairing page deletes it ([ADR 0003](docs/adr/0003-archive-outlives-the-link.md)).
-
-The server transcribes a voice message the first time your assistant reads it, and describes an image the first time your assistant views it, both with [Workers AI](https://developers.cloudflare.com/workers-ai/). The archive keeps the text, so search finds it and nobody pays twice ([ADR 0001](docs/adr/0001-transcribe-on-read.md), [ADR 0002](docs/adr/0002-images-as-sent-described-on-view.md)).
-
-## Configuration
-
-| Name                  | Kind     | Purpose                                                                                                      |
-| --------------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
-| `SECRET`              | Secret   | The password of your server, at least 16 characters                                                          |
-| `AUTH_MODE`           | Variable | `oauth` (sign in through the browser), `api_key` (Bearer header) or `both`. `both` if unset                  |
-| `WEBHOOK_TOOLS`       | Variable | What MCP clients can do with webhooks: `manage`, `read` or `off`. `manage` if unset                          |
-| `TIMEZONE`            | Variable | Time zone for dates, like `America/Sao_Paulo`. `UTC` if unset                                                |
-| `TRANSCRIBE_MODEL`    | Variable | `@cf/openai/whisper-large-v3-turbo` (default), `@cf/deepgram/nova-3` or `off`                                |
-| `DESCRIBE_MODEL`      | Variable | `@cf/mistralai/mistral-small-3.1-24b-instruct` (default), `@cf/meta/llama-4-scout-17b-16e-instruct` or `off` |
-| `TRANSCRIBE_LANGUAGE` | Variable | Language of most voice messages, like `pt`. Detected per message if empty                                    |
-| `DESCRIBE_LANGUAGE`   | Variable | Language of image descriptions, like `pt`. English if empty                                                  |
-| `VISIT_MINUTES`       | Variable | Minutes between checks for new messages. `5` if unset, `0` stays connected                                   |
-
-Set them in `wrangler.jsonc`, or with `--var NAME:value` on `wrangler deploy`.
-
-## Costs
-
-One account costs $5 per month, the price of Workers Paid, and its included usage covers it. Transcribing a thousand voice messages adds about $0.26. Workers Free isn't enough: the first sync writes more rows than it allows in a day. [docs/costs.md](docs/costs.md) has the numbers.
-
-## Is it safe?
-
-Your session and messages stay in your Cloudflare account. The server talks to WhatsApp, and to Workers AI for the voice messages and images your assistant opens. Without `SECRET`, nobody can use it or allow an app in. The server never opens view-once media.
-
-This is an unofficial WhatsApp client, not affiliated with WhatsApp or Meta, and WhatsApp can ban accounts that use one. Link a number you can afford to lose, and keep your assistant asking before it sends messages.
-
-## Development
-
-You need [Bun](https://bun.sh).
-
-```sh
-bun install
-printf 'SECRET=%s\n' "$(openssl rand -hex 32)" > .dev.vars
-bun run dev     # http://localhost:8787/accounts/dev
-bun run check   # types, lint, format and tests
-```
-
-To deploy from your machine, run `bunx wrangler secret put SECRET` once and then `bun run deploy`.
-
-Message rendering and identity rules follow [mautrix-whatsapp](https://github.com/mautrix/whatsapp). Licensed under [GPL-3.0](LICENSE).
-
-<br>
-
-<div align="center">
-<a href="https://adeildo.dev"><img src="https://adeildo.dev/assets/images/cat.svg" width="44" alt="A cat asleep on a laptop, the adeildo.dev logo"></a>
-<br>
-<sub>Brought to you by <a href="https://adeildo.dev">adeildo.dev</a></sub>
-</div>
+[GPL-3.0](LICENSE) · [Development and tests](docs/setup.md#development-checks) · [Design history](docs/adr)

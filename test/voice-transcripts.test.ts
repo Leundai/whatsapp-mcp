@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 
 import type { MediaFile } from "../src/bytes"
-import { type Speech, type TranscriptsDeps, voiceTranscripts } from "../src/transcribe"
+import { readAudio, type Speech, type TranscriptsDeps, voiceTranscripts } from "../src/transcribe"
 import { archivedMessage as message } from "./archived-message"
 
 // Each voice message's audio says "said <id>". Records what was fetched, saved and
@@ -28,6 +28,56 @@ function decode(audio: MediaFile): string {
 }
 
 describe("voice transcripts", () => {
+  test("an audio document reuses the exact bytes and shares one job across both media tools", async () => {
+    const finish = Promise.withResolvers<string>()
+    let calls = 0
+    const file = { bytes: new TextEncoder().encode("test recording"), mimetype: "audio/mpeg" }
+    const account = fakeAccount(async (audio) => {
+      ++calls
+      expect(audio).toBe(file)
+      return finish.promise
+    })
+    const transcripts = voiceTranscripts({ ...account.deps, waitMs: 5 })
+    const doc = message("mp3", { kind: "document" })
+    const first = readAudio(transcripts, doc, file)
+    const second = await readAudio(transcripts, doc)
+    expect((await first).transcriptStatus).toBe("pending")
+    expect(second).toMatchObject({ kind: "document", transcriptStatus: "pending" })
+    finish.resolve("test transcript")
+    await Promise.all(account.background)
+    const cached = await readAudio(transcripts, {
+      ...doc,
+      transcript: account.saved.get("mp3") ?? null,
+    })
+    expect(cached).toMatchObject({ kind: "document", transcript: "test transcript" })
+    expect(calls).toBe(1)
+    expect(account.fetched).toEqual([])
+  })
+
+  test("a prefetched recording distinguishes silence from disabled transcription", async () => {
+    const file = { bytes: Uint8Array.of(1), mimetype: "audio/ogg" }
+    const silent = fakeAccount(async () => "")
+    const off = fakeAccount(null)
+    const empty = await readAudio(voiceTranscripts(silent.deps), message("V"), file)
+    expect(empty.transcriptStatus).toBe("no_speech")
+    expect(silent.saved.get("V")).toBe("")
+    const disabled = await readAudio(voiceTranscripts(off.deps), message("V"), file)
+    expect(disabled.transcriptStatus).toBe("unavailable")
+    expect(off.saved.size).toBe(0)
+    expect([...silent.fetched, ...off.fetched]).toEqual([])
+  })
+
+  test("assistant history skips revoked voice notes while transcribing other messages", async () => {
+    const account = fakeAccount()
+    const [revoked, available] = await voiceTranscripts(account.deps).read(
+      [message("gone", { deleted: true }), message("normal")],
+      true,
+      { skipDeleted: true },
+    )
+    expect(account.fetched).toEqual(["normal"])
+    expect(revoked?.transcript).toBeNull()
+    expect(available?.transcript).toBe("said normal")
+  })
   test("a read transcribes the newest voice messages and leaves the rest out", async () => {
     const account = fakeAccount()
     const transcripts = voiceTranscripts({ ...account.deps, perRead: 2 })

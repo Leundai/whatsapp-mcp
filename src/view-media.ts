@@ -1,13 +1,15 @@
-// Why images are shown as sent and described only on the first view: docs/adr/0002.
+import { cleanMime, inlineType, isAudioAttachment } from "./attachments"
 import { type MediaFile, toBase64 } from "./bytes"
+import type { AiBudget } from "./usage"
 import { withDeadline } from "./deadline"
 import { errorText } from "./errors"
 import type { ArchivedMessage } from "./store/archive"
-import type { ReadMessage, VoiceTranscripts } from "./transcribe"
+import { readAudio, type ReadMessage, type VoiceTranscripts } from "./transcribe"
 
 // Text that stands in for an image. `pending` is still running, `unavailable` failed
 // with `descriptionError`.
 export type DescriptionStatus = "pending" | "unavailable"
+export type MediaMode = "auto" | "text"
 
 export interface ShownImage extends MediaFile {
   // The file the message carries, or the small preview inside the message.
@@ -17,9 +19,11 @@ export interface ShownImage extends MediaFile {
 export interface MediaView {
   readonly message: ReadMessage
   readonly image: ShownImage | null
+  // An original PDF. Images retain the source marker above.
+  readonly original?: MediaFile
   // The text of a document that isn't an image, such as a PDF or a spreadsheet, as Markdown.
   readonly text?: string
-  // Why the original image is not shown.
+  // Why a preview, text or the original could not be provided in full.
   readonly notice?: string
   readonly descriptionStatus?: DescriptionStatus
   readonly descriptionError?: string
@@ -47,11 +51,11 @@ export interface MediaViewerDeps {
 }
 
 export interface MediaViewer {
-  view(message: ArchivedMessage): Promise<MediaView>
+  view(message: ArchivedMessage, mode?: MediaMode): Promise<MediaView>
 }
 
 const WAIT_MS = 15_000
-// Claude takes images up to 5 MB once base64 encoded; larger ones show the preview.
+// Keep the base64 block within 5 MB. Explicit downloads have a separate limit.
 const MAX_SHOWN_BYTES = 3_750_000
 // Durable Object RPC carries at most 32 MiB.
 const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024
@@ -66,11 +70,12 @@ function megabytes(bytes: number): string {
 }
 
 function isImageDocument(message: ArchivedMessage): boolean {
-  return message.media?.mimetype?.startsWith("image/") === true
+  return message.media?.mimetype?.trim().toLowerCase().startsWith("image/") === true
 }
 
 export function mediaViewer(deps: MediaViewerDeps): MediaViewer {
   const { vision, waitMs = WAIT_MS } = deps
+  const describing = new Map<string, Promise<string>>()
 
   function preview(message: ArchivedMessage): ShownImage | null {
     const bytes = deps.thumbnail(message)
@@ -86,12 +91,19 @@ export function mediaViewer(deps: MediaViewerDeps): MediaViewer {
       return { message, descriptionStatus: "unavailable", descriptionError: errorText(error) }
     }
     if (typeof toText === "string") return unavailable(toText)
-    const job = toText(file).then((text) => {
-      const description = tidyDescription(text)
-      deps.saveDescription(message, description)
-      return description
-    })
-    deps.waitUntil(job.catch(() => undefined))
+    const key = JSON.stringify([message.chatJid, message.id])
+    let job = describing.get(key)
+    if (!job) {
+      job = toText(file)
+        .then((text) => {
+          const description = tidyDescription(text)
+          deps.saveDescription(message, description)
+          return description
+        })
+        .finally(() => describing.delete(key))
+      describing.set(key, job)
+      deps.waitUntil(job.catch(() => undefined))
+    }
     const described = job.then(
       (description): Described => ({ message: { ...message, description } }),
       unavailable,
@@ -102,38 +114,77 @@ export function mediaViewer(deps: MediaViewerDeps): MediaViewer {
   async function download(message: ArchivedMessage): Promise<MediaFile> {
     const size = message.media?.bytes ?? 0
     if (size > MAX_DOWNLOAD_BYTES) throw new Error(`the file is too large (${megabytes(size)})`)
-    return deps.fetchMedia(message)
+    const file = await deps.fetchMedia(message)
+    if (!file.bytes.length) throw new Error("the file is empty")
+    if (file.bytes.length > MAX_DOWNLOAD_BYTES) throw new Error("the file exceeds 20 MiB")
+    return { bytes: file.bytes, mimetype: cleanMime(file.mimetype) }
   }
 
-  async function viewImage(message: ArchivedMessage, describable: boolean): Promise<MediaView> {
+  async function viewImage(message: ArchivedMessage, mode: MediaMode): Promise<MediaView> {
+    const textOnly = mode === "text"
+    const describable = message.kind !== "sticker"
+    if (textOnly && message.description !== null) return { message, image: null }
+    if (textOnly && (!describable || vision === null)) {
+      return {
+        message,
+        image: null,
+        descriptionStatus: "unavailable",
+        descriptionError: describable
+          ? "Image descriptions are disabled."
+          : "Stickers have no text preview.",
+      }
+    }
     let file: MediaFile
     try {
       file = await download(message)
     } catch (error) {
       return {
         message,
-        image: preview(message),
+        image: textOnly ? null : preview(message),
         notice: `the original image is unavailable: ${errorText(error)}`,
       }
+    }
+    if (
+      !textOnly &&
+      file.bytes.length <= MAX_SHOWN_BYTES &&
+      inlineType(file.mimetype) === "image"
+    ) {
+      return { message, image: { ...file, source: "original" } }
     }
     const described =
       describable && message.description === null && vision !== null
         ? await describe(message, file, vision)
         : { message }
-    if (file.bytes.length <= MAX_SHOWN_BYTES) {
-      return { ...described, image: { ...file, source: "original" } }
-    }
+    if (textOnly) return { ...described, image: null }
     return {
       ...described,
       image: preview(message),
-      notice: `the image is too large to show (${megabytes(file.bytes.length)})`,
+      notice:
+        file.bytes.length > MAX_SHOWN_BYTES
+          ? `the image is too large to show (${megabytes(file.bytes.length)})`
+          : "the image format cannot be shown inline",
     }
   }
 
-  async function viewDocument(message: ArchivedMessage, read: DocumentReader): Promise<MediaView> {
+  async function viewDocument(message: ArchivedMessage, mode: MediaMode): Promise<MediaView> {
+    const canShow =
+      mode === "auto" &&
+      inlineType(message.media?.mimetype ?? "") === "pdf" &&
+      (message.media?.bytes ?? 0) <= MAX_SHOWN_BYTES
+    // A stored prefix at the limit may be truncated. Only reuse complete text.
+    if (!canShow && message.description && message.description.length < MAX_KEPT_CHARS)
+      return { message, image: null, text: message.description }
+    const read = deps.documents
+    if (!read && !canShow) throw new Error("documents are not read on this server")
     const file = await download(message)
-    const text = (await read({ ...file, name: message.media?.fileName ?? "document" })).trim()
-    if (message.description === null && text !== "") {
+    const pdf = inlineType(file.mimetype) === "pdf"
+    if (mode === "auto" && pdf && file.bytes.length <= MAX_SHOWN_BYTES)
+      return { message, image: null, original: file }
+    if (!read) throw new Error("documents are not read on this server")
+    const name = message.media?.fileName || (pdf ? "document.pdf" : "document")
+    const text = (await read({ ...file, name })).trim()
+    if (!text) return { message, image: null, notice: "No document text was extracted." }
+    if (message.description === null) {
       deps.saveDescription(message, text.slice(0, MAX_KEPT_CHARS))
     }
     if (text.length <= MAX_DOCUMENT_CHARS) return { message, image: null, text }
@@ -146,27 +197,27 @@ export function mediaViewer(deps: MediaViewerDeps): MediaViewer {
   }
 
   return {
-    async view(message) {
+    async view(message, mode = "auto") {
+      if (message.deleted) throw new Error("Media not found or deleted")
+      // A host can reject an entire mixed audio response. Keep this tool usable
+      // with text alone. get_attachment still serves the original audio.
+      if (isAudioAttachment(message.kind, message.media?.mimetype ?? ""))
+        return { message: await readAudio(deps.transcripts, message), image: null }
       switch (message.kind) {
-        case "voice":
-        case "audio": {
-          const [read] = await deps.transcripts.read([message], true)
-          return { message: read ?? message, image: null }
-        }
         case "video":
         case "video_note": {
+          if (mode === "text")
+            return { message, image: null, notice: "Videos have no text preview." }
           const image = preview(message)
           if (image) return { message, image }
           return { message, image: null, notice: "the video has no preview" }
         }
         case "image":
-          return viewImage(message, true)
         case "sticker":
-          return viewImage(message, false)
+          return viewImage(message, mode)
         case "document":
-          if (isImageDocument(message)) return viewImage(message, true)
-          if (deps.documents) return viewDocument(message, deps.documents)
-          throw new Error("documents are not read on this server")
+          if (isImageDocument(message)) return viewImage(message, mode)
+          return viewDocument(message, mode)
         default:
           throw new Error(`a ${message.kind} message has no media to view`)
       }
@@ -194,9 +245,9 @@ interface VisionInput {
 }
 
 const VISION_MODELS = {
-  [MISTRAL]: async (ai, input) => (await ai.run(MISTRAL, input)).response ?? "",
-  [SCOUT]: async (ai, input) => (await ai.run(SCOUT, input)).response ?? "",
-} satisfies Record<string, (ai: Ai, input: VisionInput) => Promise<string>>
+  [MISTRAL]: (ai, input) => ai.run(MISTRAL, input),
+  [SCOUT]: (ai, input) => ai.run(SCOUT, input),
+} satisfies Record<string, (ai: Ai, input: VisionInput) => Promise<unknown>>
 
 export type VisionModel = keyof typeof VISION_MODELS
 
@@ -242,15 +293,19 @@ interface DescribeEnv {
 }
 
 /** Workers AI image descriptions as configured, null when off, or a message that says what to fix. */
-export function visionFromEnv(env: DescribeEnv & { readonly AI: Ai }): Vision | null | string {
+export function visionFromEnv(
+  env: DescribeEnv & { readonly AI: Ai },
+  budget: AiBudget,
+): Vision | null | string {
   const model = env.DESCRIBE_MODEL?.trim() ?? ""
   if (model === "" || model === "off") return null
   if (!isVisionModel(model)) {
     return `DESCRIBE_MODEL must be one of ${Object.keys(VISION_MODELS).join(", ")} or "off", not "${model}".`
   }
   const system = describePrompt(env.DESCRIBE_LANGUAGE?.trim() || null)
-  return (image) =>
-    VISION_MODELS[model](env.AI, {
+  return async (image) => {
+    const measured = budget.image(model)
+    const result = await VISION_MODELS[model](env.AI, {
       messages: [
         { role: "system", content: system },
         {
@@ -266,4 +321,7 @@ export function visionFromEnv(env: DescribeEnv & { readonly AI: Ai }): Vision | 
       ],
       max_tokens: MAX_TOKENS,
     })
+    measured(result.usage)
+    return result.response ?? ""
+  }
 }

@@ -1,20 +1,23 @@
 {
   "name": "whatsapp-mcp",
-  "version": "1.4.0",
+  "version": "2.7.1",
   "private": true,
   "description": "WhatsApp for your AI agents: an MCP server on Cloudflare Workers, one Durable Object per account.",
+  "license": "GPL-3.0",
   "type": "module",
   "scripts": {
+    "setup": "bun scripts/setup.mjs",
+    "check:deployment": "node scripts/check-deployment.mjs",
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy",
     "types": "wrangler types",
     "lint": "oxlint",
     "lint:fix": "oxlint --fix",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "check": "wrangler types --check && oxlint && oxfmt --check && bun test",
-    "postinstall": "[ -n \"$CI\" ] || prek install",
-    "test": "bun test"
+    "check": "wrangler types --check && tsc --noEmit && tsc -p test/tsconfig.json --noEmit && oxlint && oxfmt --check && bun test && bun scripts/check-setup.mjs && bun scripts/recovery.mjs && node scripts/send-runtime.mjs",
+    "test": "bun test",
+    "test:local": "bun scripts/local-runner.mjs",
+    "test:ui": "bun scripts/local-runner.mjs --ui"
   },
   "dependencies": {
     "@cloudflare/workers-oauth-provider": "^1.4.2",
@@ -26,17 +29,26 @@
   },
   "devDependencies": {
     "@j178/prek": "^0.6.1",
+    "@modelcontextprotocol/client": "2.4.0",
     "@types/bun": "^1.4.5",
+    "esbuild": "0.28.2",
+    "miniflare": "5.20261210.1",
     "oxfmt": "^0.83.0",
     "oxlint": "^1.98.0",
     "oxlint-tsgolint": "^7.0.2009",
+    "playwright": "1.63.0",
     "typescript": "^7.0.2",
     "wrangler": "^4.175.0"
   },
+  "engines": {
+    "bun": ">=1.4.0",
+    "node": ">=22.19.0"
+  },
+  "packageManager": "bun@1.4.2",
   "cloudflare": {
     "bindings": {
       "SECRET": {
-        "description": "The password of your server. You type it to open the pairing page and to let an AI app connect, and scripts can send it as a Bearer token. At least 16 characters. Generate one with `openssl rand -hex 32` or your password manager."
+        "description": "Use your password manager to create and save a unique password of at least 16 characters. Enter it here and on your own Worker sign-in page. Never paste it into an agent chat."
       },
       "AUTH_MODE": {
         "description": "How MCP clients get in: `oauth` (sign in with the secret in the browser, works in Claude and ChatGPT), `api_key` (send the secret as a Bearer token) or `both`."
